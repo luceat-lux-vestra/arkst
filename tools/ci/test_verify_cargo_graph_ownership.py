@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import tempfile
 import unittest
@@ -96,7 +97,7 @@ class CargoGraphOwnershipTests(unittest.TestCase):
             "markdown-maintained-substrate-check": '[package]\nname="b"\nversion="0.1.0"\npublish=false\n\n[workspace]\n\n[dependencies]\nrushdown="=0.18.0"\n',
             "markdown-substrate": '[package]\nname="c"\nversion="0.1.0"\npublish=false\n\n[workspace]\n\n[dependencies]\nmarkdown-it="=0.6.1"\n',
             "rushdown-safety-gate": '[package]\nname="d"\nversion="0.1.0"\npublish=false\n\n[workspace]\n\n[dependencies]\nrushdown="=0.18.0"\n',
-            "typst-in-process": '[package]\nname="e"\nversion="0.1.0"\npublish=false\n\n[dependencies]\ntypst="=0.15.1"\n\n'
+            "typst-in-process": '[package]\nname="e"\nversion="0.1.0"\npublish=false\n\n[dependencies]\ntypst="=0.15.1"\ntypst-layout="=0.15.1"\n\n'
             + PATCH,
             "typst-subprocess": '[package]\nname="f"\nversion="0.1.0"\npublish=false\n',
         }
@@ -104,6 +105,42 @@ class CargoGraphOwnershipTests(unittest.TestCase):
             directory = root / "tools/spikes" / name
             directory.mkdir(parents=True)
             (directory / "Cargo.toml").write_text(content, encoding="utf-8")
+        (root / "Cargo.lock").write_text(
+            "version = 4\n" + "".join(
+                f'\n[[package]]\nname = "{name}"\nversion = "0.15.1"\n'
+                'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+                f'checksum = "{"a" * 64}"\n' for name in sorted(mod.PAIRED_TYPST_PACKAGES)
+            ), encoding="utf-8"
+        )
+        entries = []
+        for rel in sorted(mod.RESEARCH_MANIFESTS):
+            entry = {
+                "id": "research-" + rel.parent.name, "source": rel.as_posix(),
+                "source_paths": [rel.as_posix()], "owner": "fixture",
+                "authority": "https://crates.io/crates/typst",
+                "mechanism": "fixture mechanism", "validation": "fixture validation",
+                "provenance": {"ecosystem": "cargo", "directory": "/" + rel.parent.as_posix()},
+            }
+            if rel == mod.AUDITED_RESEARCH_MANIFEST:
+                entry["strategy"] = "UPDATE_PR"
+                entry["source_paths"] += ["Cargo.toml", "Cargo.lock"]
+                entry["provenance"].update({
+                    "paired_production_lock": "Cargo.lock",
+                    "packages": sorted(mod.PAIRED_TYPST_PACKAGES),
+                })
+            else:
+                evidence = Path("docs/research") / (rel.parent.name + ".md")
+                (root / evidence).parent.mkdir(parents=True, exist_ok=True)
+                (root / evidence).write_text("fixture historical report\n", encoding="utf-8")
+                entry["strategy"] = "REVIEWED_FREEZE"
+                entry["authority"] = evidence.as_posix()
+                entry["source_paths"].append(evidence.as_posix())
+                entry["provenance"]["manifest_blob"] = mod.recipe_blob(root / rel)
+                entry["revisit"] = {"constraint": "EVIDENCE", "review_by": "2099-01-01",
+                                    "rationale": "fixture comparison", "evidence": evidence.as_posix(),
+                                    "trigger": "new approved research"}
+            entries.append(entry)
+        (root / mod.LIFECYCLE_REGISTRY).write_text(json.dumps({"entries": entries}), encoding="utf-8")
         (root / ".github/workflows/ci.yml").write_text(CI_WORKFLOW, encoding="utf-8")
         (root / ".github/workflows/security-audit.yml").write_text(
             SECURITY_WORKFLOW, encoding="utf-8"
@@ -112,6 +149,60 @@ class CargoGraphOwnershipTests(unittest.TestCase):
 
     def test_contained_repository_passes(self):
         mod.verify_repository(self.make_repo())
+
+    def mutate_policy(self, root, change):
+        path = root / mod.LIFECYCLE_REGISTRY
+        policy = json.loads(path.read_text(encoding="utf-8"))
+        change(policy["entries"])
+        path.write_text(json.dumps(policy), encoding="utf-8")
+
+    def test_missing_historical_constraint_fails_closed(self):
+        root = self.make_repo()
+        self.mutate_policy(root, lambda entries: entries[0]["revisit"].pop("constraint"))
+        with self.assertRaisesRegex(mod.CargoGraphOwnershipError, "bounded EVIDENCE"):
+            mod.verify_repository(root)
+
+    def test_historical_recipe_drift_fails_closed(self):
+        root = self.make_repo()
+        path = root / "tools/spikes/markdown-final-feasibility/Cargo.toml"
+        path.write_text(path.read_text().replace("=1.0.0", "=1.0.1"), encoding="utf-8")
+        with self.assertRaisesRegex(mod.CargoGraphOwnershipError, "historical recipe blob drift"):
+            mod.verify_repository(root)
+
+    def test_missing_lifecycle_root_fails_closed(self):
+        root = self.make_repo()
+        self.mutate_policy(root, lambda entries: entries.pop(0))
+        with self.assertRaisesRegex(mod.CargoGraphOwnershipError, "exactly six registered roots"):
+            mod.verify_repository(root)
+
+    def test_duplicate_lifecycle_root_fails_closed(self):
+        root = self.make_repo()
+        self.mutate_policy(root, lambda entries: entries.append(entries[0]))
+        with self.assertRaisesRegex(mod.CargoGraphOwnershipError, "duplicate or unknown"):
+            mod.verify_repository(root)
+
+    def test_runnable_typst_cannot_be_frozen(self):
+        root = self.make_repo()
+        def freeze(entries):
+            next(e for e in entries if e["source"] == mod.AUDITED_RESEARCH_MANIFEST.as_posix())["strategy"] = "REVIEWED_FREEZE"
+        self.mutate_policy(root, freeze)
+        with self.assertRaisesRegex(mod.CargoGraphOwnershipError, "paired UPDATE_PR ownership"):
+            mod.verify_repository(root)
+
+    def test_typst_locked_version_drift_fails_closed(self):
+        root = self.make_repo()
+        lock = root / "Cargo.lock"
+        lock.write_text(lock.read_text().replace('version = "0.15.1"', 'version = "0.15.2"'), encoding="utf-8")
+        with self.assertRaisesRegex(mod.CargoGraphOwnershipError, "must match production Cargo.lock"):
+            mod.verify_repository(root)
+
+    def test_paired_new_version_passes_without_hardcoded_target(self):
+        root = self.make_repo()
+        lock = root / "Cargo.lock"
+        lock.write_text(lock.read_text().replace('version = "0.15.1"', 'version = "0.16.2"'), encoding="utf-8")
+        manifest = root / mod.AUDITED_RESEARCH_MANIFEST
+        manifest.write_text(manifest.read_text().replace("=0.15.1", "=0.16.2"), encoding="utf-8")
+        mod.verify_repository(root)
 
     def test_unregistered_manifest_fails_closed(self):
         root = self.make_repo()

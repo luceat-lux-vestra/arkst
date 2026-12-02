@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import sys
 import tomllib
@@ -13,6 +15,8 @@ class CargoGraphOwnershipError(RuntimeError):
 
 RESEARCH_ROOT = Path("tools/spikes")
 AUDITED_RESEARCH_MANIFEST = Path("tools/spikes/typst-in-process/Cargo.toml")
+LIFECYCLE_REGISTRY = Path(".github/dependency-update-policy.json")
+PAIRED_TYPST_PACKAGES = {"typst", "typst-layout"}
 RESEARCH_MANIFESTS = {
     Path("tools/spikes/markdown-final-feasibility/Cargo.toml"),
     Path("tools/spikes/markdown-maintained-substrate-check/Cargo.toml"),
@@ -176,6 +180,88 @@ def verify_research_manifests(root: Path, root_data: dict) -> None:
                     raise CargoGraphOwnershipError(
                         f"{rel.as_posix()}: {table_name}.{name} must use an exact full version or immutable git rev"
                     )
+
+
+def recipe_blob(path: Path) -> str:
+    """Git blob identity of the historical input, not a dependency version selector."""
+    content = path.read_bytes()
+    return hashlib.sha1(b"blob " + str(len(content)).encode() + b"\0" + content).hexdigest()
+
+
+def verify_lifecycle_ownership(root: Path) -> None:
+    try:
+        policy = json.loads((root / LIFECYCLE_REGISTRY).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise CargoGraphOwnershipError(f"cannot read research lifecycle registry: {exc}") from exc
+    entries = policy.get("entries") if isinstance(policy, dict) else None
+    if not isinstance(entries, list) or any(not isinstance(e, dict) for e in entries):
+        raise CargoGraphOwnershipError("invalid research lifecycle registry")
+    observed = set()
+    for entry in entries:
+        provenance = entry.get("provenance")
+        if not isinstance(provenance, dict):
+            continue
+        directory = provenance.get("directory")
+        if provenance.get("ecosystem") != "cargo" or not isinstance(directory, str) or not directory.startswith("/tools/spikes/"):
+            continue
+        manifest = Path(directory.lstrip("/")) / "Cargo.toml"
+        if manifest not in RESEARCH_MANIFESTS or directory != "/" + manifest.parent.as_posix() or manifest in observed:
+            raise CargoGraphOwnershipError("duplicate or unknown research lifecycle root")
+        observed.add(manifest)
+        source_paths = entry.get("source_paths")
+        if (entry.get("source") != manifest.as_posix()
+                or not isinstance(source_paths, list)
+                or any(not isinstance(p, str) or not p or Path(p).is_absolute()
+                       or ".." in Path(p).parts or not (root / p).is_file() for p in source_paths)
+                or len(source_paths) != len(set(source_paths))
+                or manifest.as_posix() not in source_paths
+                or not all(isinstance(entry.get(k), str) and entry[k].strip()
+                           for k in ("authority", "owner", "mechanism", "validation"))):
+            raise CargoGraphOwnershipError(f"{manifest}: invalid exact research lifecycle scope")
+        if manifest == AUDITED_RESEARCH_MANIFEST:
+            if (entry.get("strategy") != "UPDATE_PR"
+                    or "revisit" in entry
+                    or provenance.get("paired_production_lock") != "Cargo.lock"
+                    or provenance.get("packages") != sorted(PAIRED_TYPST_PACKAGES)
+                    or "Cargo.lock" not in source_paths or "Cargo.toml" not in source_paths):
+                raise CargoGraphOwnershipError("runnable Typst root must retain paired UPDATE_PR ownership")
+            continue
+        revisit = entry.get("revisit")
+        authority = entry["authority"]
+        if (entry.get("strategy") != "REVIEWED_FREEZE"
+                or not isinstance(revisit, dict) or revisit.get("constraint") != "EVIDENCE"
+                or not all(isinstance(revisit.get(k), str) and revisit[k].strip()
+                           for k in ("review_by", "rationale", "evidence", "trigger"))
+                or authority not in source_paths or not authority.startswith("docs/research/")
+                or authority not in revisit["evidence"]):
+            raise CargoGraphOwnershipError(f"{manifest}: historical research requires bounded EVIDENCE ownership")
+        if provenance.get("manifest_blob") != recipe_blob(root / manifest):
+            raise CargoGraphOwnershipError(f"{manifest}: reviewed historical recipe blob drift")
+    if observed != RESEARCH_MANIFESTS:
+        raise CargoGraphOwnershipError("research lifecycle registry does not cover exactly six registered roots")
+
+
+def verify_paired_typst_versions(root: Path) -> None:
+    """The runnable experiment follows the real production resolution, not today's numeric pins."""
+    dependencies = load_toml(root / AUDITED_RESEARCH_MANIFEST).get("dependencies")
+    if not isinstance(dependencies, dict) or set(dependencies) != PAIRED_TYPST_PACKAGES:
+        raise CargoGraphOwnershipError("runnable Typst direct dependency inventory drift")
+    packages = load_toml(root / "Cargo.lock").get("package")
+    if not isinstance(packages, list) or any(not isinstance(p, dict) for p in packages):
+        raise CargoGraphOwnershipError("invalid production Cargo.lock package inventory")
+    for name in sorted(PAIRED_TYPST_PACKAGES):
+        matches = [p for p in packages if p.get("name") == name]
+        if (len(matches) != 1
+                or matches[0].get("source") != "registry+https://github.com/rust-lang/crates.io-index"
+                or not isinstance(matches[0].get("version"), str)
+                or not isinstance(matches[0].get("checksum"), str)
+                or re.fullmatch(r"[0-9a-f]{64}", matches[0]["checksum"]) is None):
+            raise CargoGraphOwnershipError(f"{name}: ambiguous or non-registry production lock resolution")
+        pin = dependencies[name]
+        if isinstance(pin, dict):
+            pin = pin.get("version") if not any(k in pin for k in ("git", "path", "registry", "package")) else None
+        if pin != "=" + matches[0]["version"]:
+            raise CargoGraphOwnershipError(f"{name}: runnable Typst pin must match production Cargo.lock")
 
 
 def points_into_research(root: Path, manifest: Path, value: object) -> bool:
@@ -492,6 +578,8 @@ def verify_repository(root: Path) -> None:
     verify_research_registry(root)
     verify_research_manifests(root, root_data)
     verify_production_boundary(root, root_data)
+    verify_lifecycle_ownership(root)
+    verify_paired_typst_versions(root)
 
     production_patch = citationberg_patch(root_data, Path("Cargo.toml"))
     research_patch = citationberg_patch(
