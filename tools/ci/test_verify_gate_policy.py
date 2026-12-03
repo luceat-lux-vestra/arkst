@@ -32,6 +32,19 @@ POLICY = """
 schema = 1
 [ruleset]
 name = "Protect main"
+source = "fixture/arkst"
+source_type = "Repository"
+ref_include = ["refs/heads/main"]
+ref_exclude = []
+required_approving_review_count = 0
+dismiss_stale_reviews_on_push = true
+required_reviewers = []
+require_code_owner_review = false
+require_last_push_approval = false
+required_review_thread_resolution = true
+require_extra_approval_for_unattributed_changes = true
+allowed_merge_methods = ["squash"]
+do_not_enforce_on_create = false
 required_check_integration_id = 15368
 strict_required_status_checks_policy = false
 [compatibility_scope]
@@ -50,6 +63,8 @@ rationale = "fixture"
 def ruleset(contexts: list[str]) -> dict:
     return {
         "name": "Protect main",
+        "source": "fixture/arkst",
+        "source_type": "Repository",
         "target": "branch",
         "enforcement": "active",
         "bypass_actors": [],
@@ -61,6 +76,11 @@ def ruleset(contexts: list[str]) -> dict:
             {
                 "type": "pull_request",
                 "parameters": {
+                    "required_approving_review_count": 0,
+                    "dismiss_stale_reviews_on_push": True,
+                    "required_reviewers": [],
+                    "require_code_owner_review": False,
+                    "require_last_push_approval": False,
                     "allowed_merge_methods": ["squash"],
                     "required_review_thread_resolution": True,
                     "require_extra_approval_for_unattributed_changes": True,
@@ -70,6 +90,7 @@ def ruleset(contexts: list[str]) -> dict:
                 "type": "required_status_checks",
                 "parameters": {
                     "strict_required_status_checks_policy": False,
+                    "do_not_enforce_on_create": False,
                     "required_status_checks": [
                         {"context": value, "integration_id": 15368}
                         for value in contexts
@@ -110,6 +131,57 @@ class GatePolicyNegativeTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         with self.assertRaisesRegex(mod.PolicyError, "must be an explicit boolean"):
             mod.verify_repository(root, policy, ruleset(["fmt"]))
+
+    def test_live_review_fields_and_status_creation_are_explicit(self):
+        tmp, root, policy = self.make_repo()
+        self.addCleanup(tmp.cleanup)
+        for key, wrong in (
+            ("required_approving_review_count", 1),
+            ("dismiss_stale_reviews_on_push", False),
+            ("required_reviewers", [{"id": 7}]),
+            ("require_code_owner_review", True),
+            ("require_last_push_approval", True),
+            ("required_review_thread_resolution", False),
+            ("require_extra_approval_for_unattributed_changes", False),
+            ("allowed_merge_methods", ["merge"]),
+        ):
+            for missing in (False, True):
+                with self.subTest(key=key, missing=missing):
+                    live = ruleset(["fmt"])
+                    pr = next(r["parameters"] for r in live["rules"] if r["type"] == "pull_request")
+                    if missing:
+                        del pr[key]
+                    else:
+                        pr[key] = wrong
+                    with self.assertRaisesRegex(mod.PolicyError, key):
+                        mod.verify_repository(root, policy, live)
+        for value in (None, True):
+            live = ruleset(["fmt"])
+            checks = next(r["parameters"] for r in live["rules"] if r["type"] == "required_status_checks")
+            checks["do_not_enforce_on_create"] = value
+            with self.assertRaisesRegex(mod.PolicyError, "do_not_enforce_on_create"):
+                mod.verify_repository(root, policy, live)
+
+    def test_source_scope_duplicates_and_producer_drift_fail_closed(self):
+        tmp, root, policy = self.make_repo()
+        self.addCleanup(tmp.cleanup)
+        cases = [
+            (lambda r: r.update(source="other/repo"), "source identity"),
+            (lambda r: r["conditions"]["ref_name"].pop("exclude"), "ref exclude"),
+            (lambda r: r["conditions"]["ref_name"].update(exclude=["refs/heads/main"]), "ref exclude"),
+            (lambda r: r.update(bypass_actors=None), "bypass"),
+            (lambda r: r["rules"].append(r["rules"][0]), "duplicate ruleset"),
+            (lambda r: r["rules"].append(None), "malformed"),
+            (lambda r: r["rules"][-1]["parameters"]["required_status_checks"].append({"context": "fmt", "integration_id": 15368}), "required-context drift"),
+            (lambda r: r["rules"][-1]["parameters"]["required_status_checks"][0].pop("integration_id"), "integration drift"),
+            (lambda r: r["rules"][-1]["parameters"]["required_status_checks"][0].update(integration_id=42), "integration drift"),
+        ]
+        for mutate, expected in cases:
+            with self.subTest(expected=expected):
+                live = ruleset(["fmt"])
+                mutate(live)
+                with self.assertRaisesRegex(mod.PolicyError, expected):
+                    mod.verify_repository(root, policy, live)
 
     def test_clean_fixture_passes(self):
         tmp, root, policy = self.make_repo()
@@ -274,6 +346,19 @@ jobs:
 schema = 1
 [ruleset]
 name = "Protect main"
+source = "fixture/arkst"
+source_type = "Repository"
+ref_include = ["refs/heads/main"]
+ref_exclude = []
+required_approving_review_count = 0
+dismiss_stale_reviews_on_push = true
+required_reviewers = []
+require_code_owner_review = false
+require_last_push_approval = false
+required_review_thread_resolution = true
+require_extra_approval_for_unattributed_changes = true
+allowed_merge_methods = ["squash"]
+do_not_enforce_on_create = false
 required_check_integration_id = 15368
 strict_required_status_checks_policy = false
 [compatibility_scope]
@@ -375,6 +460,19 @@ jobs:
 schema = 1
 [ruleset]
 name = "Protect main"
+source = "fixture/arkst"
+source_type = "Repository"
+ref_include = ["refs/heads/main"]
+ref_exclude = []
+required_approving_review_count = 0
+dismiss_stale_reviews_on_push = true
+required_reviewers = []
+require_code_owner_review = false
+require_last_push_approval = false
+required_review_thread_resolution = true
+require_extra_approval_for_unattributed_changes = true
+allowed_merge_methods = ["squash"]
+do_not_enforce_on_create = false
 required_check_integration_id = 15368
 strict_required_status_checks_policy = false
 [compatibility_scope]
@@ -435,6 +533,19 @@ jobs:
 schema = 1
 [ruleset]
 name = "Protect main"
+source = "fixture/arkst"
+source_type = "Repository"
+ref_include = ["refs/heads/main"]
+ref_exclude = []
+required_approving_review_count = 0
+dismiss_stale_reviews_on_push = true
+required_reviewers = []
+require_code_owner_review = false
+require_last_push_approval = false
+required_review_thread_resolution = true
+require_extra_approval_for_unattributed_changes = true
+allowed_merge_methods = ["squash"]
+do_not_enforce_on_create = false
 required_check_integration_id = 15368
 strict_required_status_checks_policy = false
 [compatibility_scope]
@@ -492,6 +603,19 @@ jobs:
 schema = 1
 [ruleset]
 name = "Protect main"
+source = "fixture/arkst"
+source_type = "Repository"
+ref_include = ["refs/heads/main"]
+ref_exclude = []
+required_approving_review_count = 0
+dismiss_stale_reviews_on_push = true
+required_reviewers = []
+require_code_owner_review = false
+require_last_push_approval = false
+required_review_thread_resolution = true
+require_extra_approval_for_unattributed_changes = true
+allowed_merge_methods = ["squash"]
+do_not_enforce_on_create = false
 required_check_integration_id = 15368
 strict_required_status_checks_policy = false
 [compatibility_scope]
@@ -534,6 +658,19 @@ jobs:
 schema = 1
 [ruleset]
 name = "Protect main"
+source = "fixture/arkst"
+source_type = "Repository"
+ref_include = ["refs/heads/main"]
+ref_exclude = []
+required_approving_review_count = 0
+dismiss_stale_reviews_on_push = true
+required_reviewers = []
+require_code_owner_review = false
+require_last_push_approval = false
+required_review_thread_resolution = true
+require_extra_approval_for_unattributed_changes = true
+allowed_merge_methods = ["squash"]
+do_not_enforce_on_create = false
 required_check_integration_id = 15368
 strict_required_status_checks_policy = false
 [compatibility_scope]
@@ -585,6 +722,19 @@ jobs:
 schema = 1
 [ruleset]
 name = "Protect main"
+source = "fixture/arkst"
+source_type = "Repository"
+ref_include = ["refs/heads/main"]
+ref_exclude = []
+required_approving_review_count = 0
+dismiss_stale_reviews_on_push = true
+required_reviewers = []
+require_code_owner_review = false
+require_last_push_approval = false
+required_review_thread_resolution = true
+require_extra_approval_for_unattributed_changes = true
+allowed_merge_methods = ["squash"]
+do_not_enforce_on_create = false
 required_check_integration_id = 15368
 strict_required_status_checks_policy = false
 [compatibility_scope]

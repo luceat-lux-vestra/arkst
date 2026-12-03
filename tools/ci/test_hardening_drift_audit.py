@@ -48,20 +48,11 @@ class FakeIssueClient:
 
 
 def good_main_ruleset():
-    contexts = [
-        "fmt",
-        "clippy",
-        "test (ubuntu-26.04-arm)",
-        "test (macos-latest)",
-        "test (windows-latest)",
-        "docs",
-        "license",
-        "wasm",
-        "compatibility",
-        "msrv",
-    ]
+    contexts = ["Merge Gate"]
     return {
         "name": "Protect main",
+        "source": "fixture/arkst",
+        "source_type": "Repository",
         "target": "branch",
         "enforcement": "active",
         "bypass_actors": [],
@@ -73,6 +64,11 @@ def good_main_ruleset():
             {
                 "type": "pull_request",
                 "parameters": {
+                    "required_approving_review_count": 0,
+                    "dismiss_stale_reviews_on_push": True,
+                    "required_reviewers": [],
+                    "require_code_owner_review": False,
+                    "require_last_push_approval": False,
                     "allowed_merge_methods": ["squash"],
                     "required_review_thread_resolution": True,
                     "require_extra_approval_for_unattributed_changes": True,
@@ -81,7 +77,8 @@ def good_main_ruleset():
             {
                 "type": "required_status_checks",
                 "parameters": {
-                    "strict_required_status_checks_policy": True,
+                    "strict_required_status_checks_policy": False,
+                    "do_not_enforce_on_create": False,
                     "required_status_checks": [
                         {"context": context, "integration_id": 15368}
                         for context in contexts
@@ -126,6 +123,21 @@ class AuditClassificationTests(unittest.TestCase):
             payload = AUDIT.synthetic(mode)
             self.assertEqual(payload["classification"], mode)
             self.assertTrue(payload["manual_readback"])
+
+
+class MainRulesetReadbackTests(unittest.TestCase):
+    def test_missing_main_bypass_is_explicit_manual_coverage(self):
+        rule = good_main_ruleset()
+        self.assertEqual(AUDIT.main_bypass_manual_readback(rule), [])
+        rule.pop("bypass_actors")
+        self.assertEqual(
+            [item["control"] for item in AUDIT.main_bypass_manual_readback(rule)],
+            ["protect-main-ruleset.bypass-actors"],
+        )
+        rule["bypass_actors"] = None
+        self.assertEqual(AUDIT.main_bypass_manual_readback(rule), [])
+        # Malformed observable values are rejected by verify_gate_policy,
+        # not normalized or reclassified as missing/manual.
 
 
 class TagRulesetTests(unittest.TestCase):

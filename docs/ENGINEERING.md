@@ -304,3 +304,211 @@ Every implementation change should make it possible to answer:
 The answer belongs in the PR description or linked design record. A passing
 narrow test is necessary evidence when relevant, but never the complete quality
 argument.
+
+## Arkst-specific agent operating boundaries
+
+The generic execution and recovery contract is defined by
+[EG-AI-001](engineering/agent-execution-policy.md) and
+[recovery](engineering/agent-recovery.md). The following scoped requirements
+summarize domain obligations; accepted ADRs and architecture remain the
+authority for ownership. Do not infer new architecture from a summary.
+Confirm checkout and task attachment using `git status --short --branch`
+and `git log -1 --oneline --decorate` where a local checkout exists.
+Do not use sibling/external worktrees without explicit approval.
+
+### Architecture guardrails
+
+ADR-0014, ADR-0015, and `docs/ARCHITECTURE.md` define target ownership even
+when crates have not yet been physically extracted. Do not infer target design
+from current file placement.
+
+- One authoritative `BlockParser` belongs to the Markdown frontend.
+- `arkst-markdown -> arkst-quarkdown`; the Quarkdown crate owns grammar
+  only and does not depend on Markdown AST/parser types.
+- `arkst-project` owns the in-memory project model; host code owns native
+  filesystem/configuration/process composition.
+- `arkst-engine` owns semantic analysis/evaluation/normalization.
+- `arkst-compat` owns compatibility policy; current core compatibility
+  modules are migration state, not a new ownership decision.
+- `arkst-ir` owns one backend-neutral `IrDocument`; do not introduce HIR,
+  MIR, Typst-oriented IR, or backend-specific raw escape variants.
+- `arkst-typst` owns pure IR→Typst lowering and the platform-neutral
+  backend contract; concrete execution belongs to the selected host adapter.
+- No core→Typst dependency, `RawTypst`, `BackendRaw`, or generic backend-code
+  escape hatch.
+- ADR-0015 reserves `arkst-html` as the target HTML input-interoperability
+  boundary, but that crate is not physically present yet. Today
+  `arkst-markdown` preserves parser-owned raw HTML and `arkst-engine`
+  performs the bounded semantic normalization/E8001 handling. #469 owns the
+  physical extraction; #320 separately owns HTML output architecture. Pandoc
+  remains an optional development/compatibility oracle only.
+- Platform-neutral compiler crates remain filesystem-, process-, and
+  network-free and WASM-capable. Security capabilities require accepted host
+  architecture.
+- Rushdown is Arkst's Markdown parsing substrate. Do not implement
+  CommonMark/GFM parsing from scratch unless a later accepted architecture
+  decision explicitly requires it.
+- Do not add Markdown or Quarkdown parser implementations back to
+  `arkst-core`.
+- Quarkdown extensions belong in `arkst-markdown` and
+  `arkst-quarkdown`, never in a Rushdown fork. Rushdown types must not
+  escape `arkst-markdown`.
+- Any Rushdown version change requires parser, provenance, WASM, CommonMark/
+  GFM, and safety validation; exact revisions are reviewed rather than
+  automatically upgraded.
+
+Do not start crate extraction, BlockParser refactoring, IR migration, Typst
+crate splitting, new Quarkdown semantics, or mature upstream automation in a
+documentation/governance task.
+
+### Compatibility operating rules
+
+ADR-0016 is the authority for compatibility policy:
+
+- the **tracked upstream target** is the latest stable Quarkdown release and
+  automatically becomes adaptation work;
+- the **verified compatibility baseline** is the last release supported by
+  reviewed public evidence, independent fixtures, passing tests, and
+  documented divergences;
+- current matrix claims must be evidence-backed and may be partial;
+- missing public language behavior is compatibility debt, not a permanent
+  selected-subset product goal; and
+- stable upstream changes may use public documentation, release notes,
+  reference/API docs, independent fixtures, and permitted black-box evidence,
+  never copied/translated upstream source or tests.
+
+The existing Quarkdown release observer is an early foundation: release
+detection → drift issue. Its target evolution is evidence/delta → impact
+analysis → independent conformance → adaptation PR → verification → baseline
+promotion. Agents must stop for architecture review when adaptation requires
+new ownership, dependency direction, abstractions, semantics/IR, security
+capabilities, intentional divergences, weakened invariants, plugins, or
+backend escape hatches. Human review/merge remains authoritative.
+
+Typst is tracked separately as a generated-source/backend contract. Do not
+reimplement Typst grammar. See `docs/compatibility/typst/README.md`.
+
+### Domain failure classification before remediation
+
+A failing compiler test, compatibility/oracle observation, evidence gate,
+hardening check, or CI signal is an **observation**, not a remediation
+instruction. Before a non-trivial remediation, classify the observed failure
+as exactly one of:
+
+- `implementation defect` — Arkst compiler/tooling implementation violates an
+  accepted architecture, language, or observable compatibility contract;
+- `test defect` — an Arkst test, independent fixture, harness, oracle, golden,
+  snapshot, or assertion is wrong for the intended contract;
+- `evidence defect` — upstream observation, compatibility provenance,
+  attribution, capture, freshness, parsing, or proof construction is wrong or
+  insufficient;
+- `workflow-policy drift` — CI, compatibility workflow, repository
+  hardening/review policy, live settings, or their assumptions have diverged;
+- `environment failure` — compiler/toolchain, runner, platform, backend
+  executable, service/network, or other execution environment caused the
+  failure;
+- `UNKNOWN` — available evidence does not justify any of the five classes.
+
+Material `UNKNOWN`, `UNVERIFIED`, and `INSUFFICIENT EVIDENCE` block dependent decisions. Report the actual evidence status, not a fabricated test failure.
+Classification is itself a proof obligation. Preserve at least:
+
+```text
+Observed:
+Classification:
+Basis:
+Root cause:
+Remediation:
+Proof:
+```
+
+The `Basis` must justify the selected owner and identify plausible
+alternatives that were rejected or remain unresolved. An upstream Quarkdown
+behavior observation is not automatically an Arkst defect: first establish
+whether the accepted upstream contract changed, the oracle/fixture is wrong,
+the evidence is insufficient, Arkst violates the accepted contract, or the
+toolchain/environment produced the symptom.
+
+A deterministic/reproducible failure does not become an
+`environment failure` merely because a rerun later passes. Never weaken a
+valid compatibility test, oracle, evidence/provenance requirement, required
+check, or hardening/review policy merely to obtain green.
+
+If remediation changes Arkst implementation, a test/oracle, compatibility
+evidence/provenance, workflow/policy, compiler/toolchain premise, or another
+premise of an exact-final-HEAD proof, invalidate the affected evidence. Rerun
+the relevant targeted validation and configured required CI on the new exact
+final HEAD before merge.
+
+### Local validation
+
+During local or agent work, run the narrowest checks that exercise the changed
+behavior and affected contract. Expand validation in proportion to risk. Do
+not run the complete workspace suite solely as a routine local baseline for an
+unrelated narrow change.
+
+Repository development, CI, and release checks use the floating Rust `stable`
+channel from `rust-toolchain.toml`. Update local rustup with
+`rustup update stable`; CI installs current stable at execution time.
+No numeric MSRV is claimed for this unpublished workspace: Cargo's
+`rust-version` does not accept the `stable` channel name. The required CI job
+`msrv` retains its existing identity but validates current stable compilation,
+not compatibility with a historical compiler. Dependency-resolving Cargo
+validation uses the checked-in `Cargo.lock` and must run with `--locked`.
+
+The following commands are repository-wide validation examples. Run them when
+the change risk requires them or when reproducing the authoritative CI gate;
+they are not a mandatory local baseline for every task:
+
+```bash
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo test --locked --workspace --all-features
+cargo test --locked -p arkst-core
+cargo run --locked -p arkst-cli -- build examples/hello/main.qd
+cargo run --locked -p arkst-cli -- build examples/hello/main.qd --format pdf
+cargo run --locked -p arkst-cli -- inspect examples/hello/main.qd --emit typst
+```
+
+Run relevant targeted checks proportional to risk and report checks that could
+not be run. Do not disable CI or weaken a test to make a change pass.
+
+| Change | Minimum evidence |
+|--------|------------------|
+| Parser/frontend | unit, snapshot/golden as applicable, malformed and boundary input, provenance/span assertions |
+| Semantic/engine | unit, golden, error case, evaluation-order/scope/determinism invariants |
+| Typst lowering | deterministic golden output, source-map behavior, real compiler validation where appropriate |
+| Diagnostics | source-span and structured diagnostic snapshots |
+| CLI/config | integration/help snapshots and invalid/default/migration cases |
+| Compatibility | independent fixture, provenance record, compatibility level, target/baseline metadata |
+| Architecture migration | observable before/after regression evidence; no behavior change unless explicitly requested |
+
+### Merge and task completion
+
+The canonical [merge-gate policy](engineering/MERGE_GATE_POLICY.md) and
+machine inventory own required checks, trusted scope and native rules.
+A green gate is necessary, not sufficient for correctness. Current
+composition and relevant local evidence remain required. Do not broaden
+fast-path scope, disable CI or weaken tests.
+
+#### End-of-task checklist
+
+1. Run relevant targeted tests locally; run the full suite locally only when
+   the change risk requires it. Configured required CI remains authoritative.
+2. Update affected product, compatibility, architecture, ADR, and changelog
+   documentation; do not duplicate the full engineering standard in PR text.
+3. Search the repository for stale policy/ownership statements.
+4. Review `git diff --check`, the complete diff, and unrelated changes.
+5. Keep commits focused; substantial agent-authored commits include:
+   `Co-Authored-By: OpenAI Codex <codex@openai.com>`.
+6. Report implementation, tests/CI, merge state, and working-tree state
+   separately. Do not imply a physical/device check from logs or unit tests.
+
+#### Forbidden actions
+
+- Copying Quarkdown source, upstream tests, or prior port code.
+- Deleting/weakening failing tests or batch-updating snapshots without review.
+- Disabling CI, hiding fixture provenance, or committing secrets.
+- Arbitrary shell/network/process execution in compiler documents or core.
+- Large-scale refactors, opportunistic API redesign, or architecture invention
+  outside the assigned scope.
+- Overwriting unrelated user-authored files.

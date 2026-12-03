@@ -547,6 +547,15 @@ def _optional_security_checks(
     return findings, manual
 
 
+def main_bypass_manual_readback(ruleset: dict[str, Any]) -> list[dict[str, str]]:
+    if "bypass_actors" in ruleset:
+        return []
+    return [{
+        "control": "protect-main-ruleset.bypass-actors",
+        "reason": "low-privilege ruleset response omitted bypass_actors",
+    }]
+
+
 def live_checks(
     client: GitHubReadClient,
     run: Callable[[list[str]], subprocess.CompletedProcess[str]] = _run,
@@ -560,6 +569,7 @@ def live_checks(
     findings.extend(check_repository_settings(repository))
 
     main_ruleset = _ruleset_by_name(client, "Protect main")
+    manual.extend(main_bypass_manual_readback(main_ruleset))
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "ruleset.json"
         path.write_text(json.dumps(main_ruleset), encoding="utf-8")

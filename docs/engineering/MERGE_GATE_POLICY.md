@@ -23,6 +23,7 @@ Authoritative internal merge components:
 - `compatibility`
 - `msrv`
 - `dependency-review`
+- `codeql-runtime` (selective PR-only runtime compatibility probe, not production scan evidence)
 
 The machine-readable authority is `.github/gate-policy.toml`. All merge components are always-present PR producers inside the canonical CI graph. Top-level path filters are rejected for authoritative producers, and job-level conditions are rejected except the exact `${{ always() }}` guard used to keep a component or aggregate materialized after a prerequisite fails. The PR trigger may leave event types implicit, or declare exactly `opened`, `reopened`, `synchronize`, and `ready_for_review`. Draft PRs may keep component work lightweight; Ready PRs execute full authoritative work unless the trusted-base documentation-only classifier proves the separately documented bounded scope.
 
@@ -87,6 +88,6 @@ The `run` classes deliberately include all crates, tools, compatibility tests/co
 
 ## Live ruleset evidence
 
-The repository ruleset is named `Protect main` and targets `refs/heads/main`. Besides the exact sole required context `Merge Gate`, independent admin-level readback must continue to verify deletion and non-fast-forward protection, linear history, squash-only merging, strict required checks, review-thread resolution, extra approval for unattributed changes, and no bypass actors.
+The repository ruleset is named `Protect main` and targets `refs/heads/main`. Besides the exact sole required context `Merge Gate`, independent admin-level readback must continue to verify deletion and non-fast-forward protection, linear history, squash-only merging, explicit required-check producer binding, current strict-status setting (`false`), creation enforcement, complete review parameters, and no bypass actors. Native non-strict status enforcement does not remove Arkst's exact-final-HEAD and current-composition review obligation; reconcile current base and proof before merge.
 
 A public/read-only ruleset response may omit bypass-actor details by GitHub API design. Absence of that field from a read-only CI response is not evidence that bypass actors do not exist; exact merge-gate review must use an authorized readback when validating that property.
