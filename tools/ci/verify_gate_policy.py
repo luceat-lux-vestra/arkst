@@ -522,34 +522,68 @@ def verify_ruleset(policy: dict, ruleset: dict, required_contexts: set[str]) -> 
         )
     if ruleset.get("target") != "branch" or ruleset.get("enforcement") != "active":
         raise PolicyError("Protect main ruleset must target branches with active enforcement")
-    if ruleset.get("bypass_actors"):
-        raise PolicyError("Protect main ruleset must not have bypass actors")
-    include = set(ruleset.get("conditions", {}).get("ref_name", {}).get("include", []))
-    if include != {"refs/heads/main"}:
-        raise PolicyError(
-            f"ruleset ref drift: expected only refs/heads/main, got {sorted(include)}"
-        )
-
-    rule_by_type = {rule.get("type"): rule for rule in ruleset.get("rules", [])}
+    source = expected.get("source")
+    if not isinstance(source, str) or not source or expected.get("source_type") != "Repository":
+        raise PolicyError("ruleset source identity must be explicit")
+    if ruleset.get("source") != source or ruleset.get("source_type") != expected["source_type"]:
+        raise PolicyError("ruleset source identity drift")
+    if "bypass_actors" in ruleset and ruleset["bypass_actors"] != []:
+        raise PolicyError("Protect main ruleset must not have bypass actors or malformed bypass data")
+    conditions = ruleset.get("conditions")
+    ref_name = conditions.get("ref_name") if isinstance(conditions, dict) else None
+    if not isinstance(ref_name, dict):
+        raise PolicyError("ruleset ref scope missing or malformed")
+    for key in ("include", "exclude"):
+        configured = expected.get(f"ref_{key}")
+        if not isinstance(configured, list) or ref_name.get(key) != configured:
+            raise PolicyError(f"ruleset ref {key} drift or missing policy")
+    if expected["ref_include"] != ["refs/heads/main"] or expected["ref_exclude"] != []:
+        raise PolicyError("ruleset must target only refs/heads/main")
+    observed = ruleset.get("rules")
+    if not isinstance(observed, list) or any(
+        not isinstance(rule, dict) or not isinstance(rule.get("type"), str)
+        for rule in observed
+    ):
+        raise PolicyError("ruleset rules missing or malformed")
+    rule_by_type = {rule["type"]: rule for rule in observed}
+    if len(rule_by_type) != len(observed):
+        raise PolicyError("duplicate ruleset rule types")
     for required_type in (
-        "deletion",
-        "non_fast_forward",
-        "required_linear_history",
-        "pull_request",
-        "required_status_checks",
+        "deletion", "non_fast_forward", "required_linear_history",
+        "pull_request", "required_status_checks",
     ):
         if required_type not in rule_by_type:
             raise PolicyError(f"ruleset missing {required_type!r} protection")
 
     pr = rule_by_type["pull_request"].get("parameters", {})
-    if pr.get("allowed_merge_methods") != ["squash"]:
+    if not isinstance(pr, dict):
+        raise PolicyError("pull_request parameters malformed")
+    review_types = {
+        "required_approving_review_count": int,
+        "dismiss_stale_reviews_on_push": bool,
+        "required_reviewers": list,
+        "require_code_owner_review": bool,
+        "require_last_push_approval": bool,
+        "required_review_thread_resolution": bool,
+        "require_extra_approval_for_unattributed_changes": bool,
+        "allowed_merge_methods": list,
+    }
+    for key, value_type in review_types.items():
+        configured = expected.get(key)
+        if type(configured) is not value_type or type(pr.get(key)) is not value_type or pr[key] != configured:
+            raise PolicyError(f"pull_request.{key} drift or missing policy")
+    if expected["required_approving_review_count"] < 0:
+        raise PolicyError("required_approving_review_count must be nonnegative")
+    if expected["allowed_merge_methods"] != ["squash"]:
         raise PolicyError("ruleset must remain squash-only")
-    if pr.get("required_review_thread_resolution") is not True:
+    if expected["required_review_thread_resolution"] is not True:
         raise PolicyError("ruleset must require review-thread resolution")
-    if pr.get("require_extra_approval_for_unattributed_changes") is not True:
+    if expected["require_extra_approval_for_unattributed_changes"] is not True:
         raise PolicyError("ruleset must require extra approval for unattributed changes")
 
     checks = rule_by_type["required_status_checks"].get("parameters", {})
+    if not isinstance(checks, dict):
+        raise PolicyError("required_status_checks parameters malformed")
     configured_strict = expected.get("strict_required_status_checks_policy")
     if type(configured_strict) is not bool:
         raise PolicyError("ruleset strict_required_status_checks_policy must be an explicit boolean")
@@ -559,25 +593,33 @@ def verify_ruleset(policy: dict, ruleset: dict, required_contexts: set[str]) -> 
             "ruleset strict_required_status_checks_policy drift: "
             f"expected {configured_strict}, got {actual_strict}"
         )
-    live_checks = checks.get("required_status_checks", [])
+    configured_create = expected.get("do_not_enforce_on_create")
+    if type(configured_create) is not bool or checks.get("do_not_enforce_on_create") is not configured_create:
+        raise PolicyError("required_status_checks.do_not_enforce_on_create drift or missing policy")
+    live_checks = checks.get("required_status_checks")
+    if not isinstance(live_checks, list) or any(
+        not isinstance(item, dict) or not isinstance(item.get("context"), str)
+        for item in live_checks
+    ):
+        raise PolicyError("live required checks missing or malformed")
     integration_id = expected.get("required_check_integration_id")
-    if integration_id is not None:
-        wrong_integrations = sorted(
-            item.get("context", "<missing>")
-            for item in live_checks
-            if item.get("integration_id") != integration_id
+    if type(integration_id) is not int or integration_id <= 0:
+        raise PolicyError("required-check integration must be explicit")
+    wrong_integrations = sorted(
+        item["context"] for item in live_checks
+        if type(item.get("integration_id")) is not int or item["integration_id"] != integration_id
+    )
+    if wrong_integrations:
+        raise PolicyError(
+            f"required-check integration drift for contexts: {wrong_integrations}; "
+            f"expected integration_id={integration_id}"
         )
-        if wrong_integrations:
-            raise PolicyError(
-                f"required-check integration drift for contexts: {wrong_integrations}; "
-                f"expected integration_id={integration_id}"
-            )
     live_contexts = {item["context"] for item in live_checks}
-    if live_contexts != required_contexts:
+    if live_contexts != required_contexts or len(live_checks) != len(live_contexts):
         missing = sorted(required_contexts - live_contexts)
         stale = sorted(live_contexts - required_contexts)
         raise PolicyError(
-            f"live required-context drift: missing={missing}, stale={stale}"
+            f"live required-context drift: missing={missing}, stale={stale}, duplicate={len(live_checks) != len(live_contexts)}"
         )
 
 
@@ -645,6 +687,8 @@ def cmd_verify(args: argparse.Namespace) -> None:
     if args.ruleset_json:
         ruleset = json.loads(Path(args.ruleset_json).read_text(encoding="utf-8"))
     verify_repository(root, policy, ruleset)
+    if ruleset is not None and "bypass_actors" not in ruleset:
+        print("MANUAL_READBACK_REQUIRED: Protect main bypass_actors omitted")
     print("merge-gate policy verified")
 
 

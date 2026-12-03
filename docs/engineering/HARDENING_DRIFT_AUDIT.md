@@ -39,6 +39,12 @@ The audit deliberately does not add a PAT or high-privilege secret. Repository f
 
 The scheduled `GITHUB_TOKEN` may omit repository merge-policy fields such as allowed merge methods, delete-branch-on-merge, update-branch, and squash-message policy. `tools/ci/hardening_drift_live.py` preserves any values that are actually returned and validates them normally; only omitted merge-policy fields are recorded as explicit `manual_readback` controls. Stable public repository fields such as visibility, default branch, wiki, and discussions remain fail-closed automated checks. This boundary prevents both false infrastructure failures and false automated PASS claims.
 
+The main and release-tag ruleset bypass fields remain explicit manual
+readback obligations when omitted. Observable malformed or nonempty main
+bypass data fails the canonical gate verifier. Required check producer,
+complete review parameters, source identity, exact ref scope and creation
+status enforcement remain fail-closed readable controls.
+
 Administration-only controls, including the disabled CodeQL default setup and the repository Actions token/fork/allowlist policy, remain explicit manual-readback items unless GitHub exposes an authoritative low-privilege read path. A network failure or malformed response from an endpoint classified as automated is an infrastructure failure, not policy drift and not clean.
 
 ## Validation and trust boundary
