@@ -331,7 +331,7 @@ jobs:
           cache-targets: false
       - name: Install Typst 0.15.1 (pinned)
         if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.scope.outputs.docs_only != 'true' }}
-        uses: typst-community/setup-typst@00ad6338f0b34724ea002136bfb701a6c18585b0 # v5
+        uses: typst-community/setup-typst@fbac17edf51dfb2f55acc53e0519c58fc4c9f597 # v5
         with:
           typst-version: 0.15.1
 
@@ -664,7 +664,7 @@ jobs:
           toolchain: stable
 
       - if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (steps.scope.outputs.relevant == 'true') }}
-        uses: typst-community/setup-typst@00ad6338f0b34724ea002136bfb701a6c18585b0 # v5
+        uses: typst-community/setup-typst@fbac17edf51dfb2f55acc53e0519c58fc4c9f597 # v5
         with:
           typst-version: 0.15.1
 
@@ -845,13 +845,13 @@ jobs:
           python3 .github/scripts/trusted-codeql-runtime-validation.py check-contract
       - name: Initialize PR-only CodeQL runtime
         if: ${{ github.event.pull_request.draft == false && needs.scope.result == 'success' && needs.scope.outputs.codeql_runtime_required == 'true' }}
-        uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: actions
           build-mode: none
       - name: Analyze PR-only CodeQL runtime without upload
         if: ${{ github.event.pull_request.draft == false && needs.scope.result == 'success' && needs.scope.outputs.codeql_runtime_required == 'true' }}
-        uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: "/language:actions"
           upload: never
