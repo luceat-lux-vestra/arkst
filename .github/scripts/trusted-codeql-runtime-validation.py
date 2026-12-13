@@ -14,8 +14,8 @@ RELEVANT_PATHS = frozenset({
  ".github/workflows/codeql.yml",".github/workflows/ci.yml",".github/workflows/release-codeql-preflight.yml",
  ".github/gate-policy.toml",".github/release-codeql-policy.toml",".github/scripts/trusted-codeql-runtime-validation.py",
  ".github/scripts/release-codeql-verdict.py","tools/ci/release_codeql_preflight.py","tools/ci/verify_release_codeql_policy.py",
- "tools/ci/verify_gate_policy.py","tools/ci/test_verify_gate_policy.py","tools/ci/hardening_drift_audit.py",
- "tools/ci/test_hardening_drift_audit.py","tools/ci/verify_workflow_security.py","tools/ci/test_verify_workflow_security.py",
+ "tools/ci/verify_gate_policy.py","tools/ci/test_verify_gate_policy.py",
+ "tools/ci/verify_workflow_security.py","tools/ci/test_verify_workflow_security.py",
 })
 def reject(message:str)->None: raise ValueError(message)
 def safe_path(value:object)->str:

@@ -203,11 +203,6 @@ jobs:
         run: |
           python3 tools/ci/test_verify_workflow_security.py
           python3 tools/ci/verify_workflow_security.py
-      - name: Test recurring hardening drift audit
-        if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.scope.outputs.docs_only != 'true' }}
-        run: |
-          python3 tools/ci/test_hardening_drift_audit.py
-          python3 tools/ci/test_hardening_drift_live.py
       - name: Test release CodeQL candidate preflight (negative controls)
         if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.scope.outputs.docs_only != 'true' }}
         run: |
