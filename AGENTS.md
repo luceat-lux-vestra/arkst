@@ -4,7 +4,7 @@ Read the repository-local authorities before work:
 
 - [Execution and engineering integrity (EG-AI-001)](docs/engineering/agent-execution-policy.md) and [recovery](docs/engineering/agent-recovery.md)
 - [Accepted and superseding ADRs](docs/adr/README.md), [architecture](docs/ARCHITECTURE.md), relevant product/compatibility specifications, [engineering standard](docs/ENGINEERING.md), and [roadmap](docs/ROADMAP.md)
-- [Merge-gate policy](docs/engineering/MERGE_GATE_POLICY.md), [gate inventory](.github/gate-policy.toml), [dependency lifecycle](.github/dependency-update-policy.json), [distribution](docs/engineering/DISTRIBUTION_POLICY.md), [code scanning](docs/engineering/CODE_SCANNING.md), and [hardening audit](docs/engineering/HARDENING_DRIFT_AUDIT.md) as applicable
+- [Merge-gate policy](docs/engineering/MERGE_GATE_POLICY.md), [gate inventory](.github/gate-policy.toml), [dependency lifecycle](.github/dependency-update-policy.json), [distribution](docs/engineering/DISTRIBUTION_POLICY.md), [code scanning](docs/engineering/CODE_SCANNING.md) as applicable
 
 Arkst is an independent Apache-2.0 Quarkdown-compatible compiler/toolchain.
 Accepted architecture and documented, independently evidenced compatibility
