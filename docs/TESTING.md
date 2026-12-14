@@ -112,13 +112,18 @@ coverage were completed under issue #201 and remain regression evidence.
 The five Typst-heavy in-process integration suites share the `consolidated`
 test target to reduce duplicate linked artifacts. The original cases remain
 separate modules; Cargo still automatically discovers new standalone test
-targets. A failure is reported with the module-qualified test name. The
-fixture-level semantic oracle completed under #201 can still be run alone:
+targets. A failure is reported with the module-qualified test name.
+The [paired footprint experiment](https://github.com/luceat-lux-vestra/arkst/actions/runs/49246156652)
+measured 778 MB less linked test output, with a mean 16.25 s increase in the
+combined CLI and workspace test sequence (not Merge Gate time). This is an
+[accepted footprint trade-off](https://github.com/luceat-lux-vestra/arkst/issues/857#issuecomment-7694381742),
+not a CI speedup. The fixture-level semantic oracle completed under #201 can still be run alone:
 
 ~~~
 ARKST_REQUIRE_TYPST=1 \
   cargo test --locked -p arkst-typst-inprocess \
-  --test consolidated --all-features -- backend_parity:: --nocapture
+  --test consolidated --all-features -- backend_parity:: \
+  --skip slides_backend_parity:: --nocapture
 ~~~
 
 The oracle requires Typst 0.15.1, runs the generated Arkst source through

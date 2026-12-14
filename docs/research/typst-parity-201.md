@@ -12,7 +12,8 @@ module-qualified equivalent is
 ~~~
 ARKST_REQUIRE_TYPST=1 \
   cargo test -p arkst-typst-inprocess \
-  --test consolidated --all-features -- backend_parity:: --nocapture
+  --test consolidated --all-features -- backend_parity:: \
+  --skip slides_backend_parity:: --nocapture
 ~~~
 
 The suite requires Typst 0.15.1. It constructs each logical fixture as a
