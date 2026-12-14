@@ -100,11 +100,10 @@ current-composition review obligation.
 Do not require an administrator inventory or human shell readback solely
 because a PR, commit or workflow file changed. Verify all affected controls,
 whether publicly readable or administrator-only, at initial adoption, on
-actual setting or material
-trust-boundary changes (including required contexts, bypass rights,
+actual setting or material trust-boundary changes (including required contexts, bypass rights,
 privileged events/tokens, untrusted-code access, security reporting, ownership
-or cache/artifact publication authority), concrete relevant drift or incident/recovery evidence, and
-explicit release or external obligations. A source-only change inside an
+or cache/artifact publication authority), concrete relevant drift or
+incident/recovery evidence, and explicit release or external obligations. A source-only change inside an
 existing trusted workflow with unchanged boundaries is not itself a trigger.
 Use authorized targeted read-only access, not the complete inventory.
 
@@ -120,16 +119,20 @@ cannot verify an affected required control. Never bypass native enforcement.
 The recurring hardening drift audit and automatic issue reporter are retired
 under #850. Existing canonical product, release, security, supply-chain,
 reference and license checks retain their separate authority. Preserve
-explicit release protection verification before actual publication: compare
-`Protect main` against `.github/gate-policy.toml` (scope, rule inventory,
-review/status settings, producer binding and explicit empty bypass list), and
-compare the immutable release-tag ruleset against
+explicit release protection verification before actual publication: validate
+an authorized saved live `Protect main` response using the existing
+`python3 tools/ci/verify_gate_policy.py verify --ruleset-json <response-file>`
+against the checked-in policy and verifier's required rule inventory (including
+active enforcement, exact scope, review/status settings and producer binding).
+Separately confirm an explicit empty `bypass_actors` list; omission remains
+UNVERIFIED even if the verifier succeeds. Block publication on mismatch or
+missing required evidence. Compare the immutable release-tag ruleset against
 [the distribution policy](DISTRIBUTION_POLICY.md) (active `refs/tags/v*`
 scope, update/deletion protection and explicit empty bypass list). Branch
 review/status settings do not apply to tags. Preserve immutable tag/source
 identity verification and applicable security reporting, ownership,
-privileged workflow and other release obligations. Initial-adoption evidence in #848 remains separately owned and
-unverified where missing. No recurring or blanket manual audit, replacement
+privileged workflow and other release obligations. Initial-adoption evidence
+in #848 remains separately owned and unverified where missing. No recurring or blanket manual audit, replacement
 checker, new required context or dedicated credential. Out-of-band settings
 drift may not be detected immediately. This adopts
 [EG #59](https://github.com/luceat-lux-vestra/engineering-governance/issues/59).
