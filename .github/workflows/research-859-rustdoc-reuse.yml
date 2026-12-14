@@ -1,0 +1,135 @@
+name: Research - Rustdoc reuse after Clippy and stable check (859)
+on:
+  push:
+    branches: ['exp/859-clippy-check-reuse']
+    paths: ['.github/workflows/research-859-rustdoc-reuse.yml']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUSTFLAGS: "-D warnings"
+  RUSTUP_TOOLCHAIN: stable
+jobs:
+  paired:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {replicate: 1, first: isolated, second: shared}
+          - {replicate: 2, first: shared, second: isolated}
+    name: rustdoc ${{ matrix.replicate }} (${{ matrix.first }} first)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: dcee93843318576cd163a733d29a26da07591e64
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: stable
+          components: clippy
+      - name: Verify source and warm registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD)" = "dcee93843318576cd163a733d29a26da07591e64"
+          rustc -vV | tee "$RUNNER_TEMP/859-rust-id"
+          grep -Fx 'commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf' "$RUNNER_TEMP/859-rust-id"
+          cargo -V
+          cargo clippy -V
+          rustdoc -V
+          cat /etc/os-release
+          cargo fetch --locked
+      - name: Build exact Clippy and stable-check target
+        shell: bash
+        run: |
+          set -euo pipefail
+          test ! -e target
+          start=$(date +%s%N)
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+          echo "CLIPPY_MS=$((($(date +%s%N)-start)/1000000))"
+          start=$(date +%s%N)
+          cargo +stable check --workspace --all-targets --all-features --locked
+          echo "CHECK_MS=$((($(date +%s%N)-start)/1000000))"
+          echo "SEED_TARGET_BYTES=$(du -sb target | cut -f1)"
+          test ! -e target/doc
+          test -z "$(git status --porcelain)"
+          test ! -e "$RUNNER_TEMP/859-analysis-target"
+          mv target "$RUNNER_TEMP/859-analysis-target"
+      - name: Paired rustdoc with and without analysis artifacts
+        shell: bash
+        env:
+          FIRST: ${{ matrix.first }}
+          SECOND: ${{ matrix.second }}
+        run: |
+          set -euo pipefail
+          arm() {
+            local mode="$1"
+            test ! -e target
+            if [[ "$mode" == shared ]]; then
+              mv "$RUNNER_TEMP/859-analysis-target" target
+            fi
+            test ! -e target/doc
+            echo "ARM_START=$mode"
+            if [[ -d target ]]; then
+              echo "PRE_DOC_TARGET_BYTES=$(du -sb target | cut -f1)"
+            else
+              echo "PRE_DOC_TARGET_BYTES=0"
+            fi
+            start=$(date +%s%N)
+            cargo doc --locked --workspace --all-features --no-deps --message-format=json-render-diagnostics 2>&1 | tee "$RUNNER_TEMP/859-$mode-doc.log"
+            echo "DOC_MS=$((($(date +%s%N)-start)/1000000))"
+            echo "DOC_PASS"
+            echo "AFTER_DOC_TARGET_BYTES=$(du -sb target | cut -f1)"
+            echo "DOC_OUTPUT_BYTES=$(du -sb target/doc | cut -f1)"
+            MODE="$mode" python3 - <<'PY'
+          import os, json
+          from pathlib import Path
+          from collections import Counter
+          mode = os.environ["MODE"]
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          root = Path("target/doc")
+          indexes = sorted(p.relative_to(root).as_posix() for p in root.glob("*/index.html") if p.is_file())
+          assert indexes, "no crate documentation"
+          print(f"DOC_CRATE_INDEX_COUNT={len(indexes)}")
+          inventory = sorted(p.relative_to(root).as_posix() for p in root.rglob("*.html") if p.is_file())
+          assert inventory
+          (tmp / f"859-{mode}-doc-inventory.json").write_text(json.dumps({"indexes": indexes, "html": inventory}))
+          units = Counter()
+          fresh = dirty = 0
+          for line in (tmp / f"859-{mode}-doc.log").read_text().splitlines():
+              if not line.startswith("{"):
+                  continue
+              try:
+                  x = json.loads(line)
+              except json.JSONDecodeError:
+                  continue
+              if x.get("reason") != "compiler-artifact":
+                  continue
+              t = x["target"]
+              ident = (x["package_id"], t["name"], tuple(t["kind"]), tuple(sorted(x.get("features", []))), x["profile"]["test"])
+              units[ident] += 1
+              if x["fresh"]:
+                  fresh += 1
+              else:
+                  dirty += 1
+          assert units
+          print(f"DOC_UNITS mode={mode} total={fresh+dirty} fresh={fresh} dirty={dirty}")
+          (tmp / f"859-{mode}-doc-units.json").write_text(json.dumps(sorted((str(k),v) for k,v in units.items())))
+          PY
+            test -z "$(git status --porcelain)"
+            rm -rf target
+            echo "ARM_END=$mode"
+          }
+          arm "$FIRST"
+          arm "$SECOND"
+      - name: Verify documentation inventory and compile-unit parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmp "$RUNNER_TEMP/859-isolated-doc-inventory.json" "$RUNNER_TEMP/859-shared-doc-inventory.json"
+          cmp "$RUNNER_TEMP/859-isolated-doc-units.json" "$RUNNER_TEMP/859-shared-doc-units.json"
+          echo "DOC_PARITY=PASS"
