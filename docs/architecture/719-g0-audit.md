@@ -2,6 +2,11 @@
 
 **Status: FINAL G0 CLOSEOUT CANDIDATE. Substantive G0 exit criteria satisfied; final closeout HEAD exact-HEAD CI/merge/post-merge reconciliation still pending.** Baseline: `main@54a7285ca7adce7482bc27df587f156a6162a3f9`; Git tree `5213795ebd154b25d2e10b199dcd6fcebb625eff`. Parent [#719](https://github.com/luceat-lux-vestra/arkst/issues/719) owns G0–G8. This document inventories the complete **declared** AST/IR variant surface and identified production/host routes; it does **not** claim every dynamic dispatch branch or test path has already been proven.
 
+**Path reconciliation (#857):** The historical G0 ledger and its TSV inventories
+refer to the recorded baseline. The in-process `backend_parity.rs` test source
+now lives under `crates/arkst-typst-inprocess/tests/consolidated/`; the recorded
+baseline paths and line numbers below are intentionally preserved.
+
 ## Final G0 acceptance closeout — 2026-11-17
 
 The final G0 review resolves the normative #719 exit criteria without reducing later-gate scope:

@@ -540,7 +540,7 @@ fn audit_final_175_status_reconciliation_is_pinned() {
         .iter()
         .find(|row| row[1] == "autopagebreak")
         .expect("autopagebreak row");
-    assert!(auto[9].contains("typst-inprocess/tests/auto_page_break.rs"));
+    assert!(auto[9].contains("typst-inprocess/tests/consolidated/auto_page_break.rs"));
     assert!(auto[10].contains("global autoPageBreakHeadingMaxDepth=1"));
     assert!(auto[10].contains("plain=0/paged=1/slides=2/docs=0"));
     assert!(auto[10].contains("implicit-default version divergence"));

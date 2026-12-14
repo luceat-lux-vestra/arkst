@@ -6,12 +6,14 @@ capability contract. Exact-head implementation is commit
 `94b9a38e7317ac8608d40573ef04edd53891c152`; its cross-platform CI evidence is
 run [33034946513](https://github.com/luceat-lux-vestra/arkst/actions/runs/33034946513).
 This evidence must not be inferred from an earlier green run.
-The canonical executable oracle is
+The historical executable oracle used `--test backend_parity`. The current
+module-qualified equivalent is
 
 ~~~
 ARKST_REQUIRE_TYPST=1 \
   cargo test -p arkst-typst-inprocess \
-  --test backend_parity --all-features -- --nocapture
+  --test consolidated --all-features -- backend_parity:: \
+  --skip slides_backend_parity:: --nocapture
 ~~~
 
 The suite requires Typst 0.15.1. It constructs each logical fixture as a
