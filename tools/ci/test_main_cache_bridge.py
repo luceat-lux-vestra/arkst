@@ -72,13 +72,13 @@ def strip_yaml_comment(line: str) -> str:
             single = not single
         elif char == '"' and not single:
             double = not double
-        elif char == "#" and not single and not double and (i == 0 or line[i - 1].isspace()):
-            return line[:i].rstrip()
-    return line.rstrip()
+        elif char == "#" and not single and not double and (i == 0 or line[i - 1] in " \t"):
+            return line[:i].rstrip(" \t")
+    return line.rstrip(" \t")
 
 
 def scalar(value: str) -> str:
-    value = strip_yaml_comment(value).strip()
+    value = strip_yaml_comment(value).strip(" \t")
     if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
         return value[1:-1]
     return value
@@ -249,8 +249,11 @@ def validate(producer: str, consumer: str) -> None:
         # literal --config selections, not ordinary references to the filename.
         # This is a restricted workflow contract, not a general shell parser.
         extra = active.replace(MACOS_PROFILE_ARGS, "")
-        for match in re.finditer(r"""--config(?:[ \t]+|=)(?:"([^"\n]+)"|'([^'\n]+)'|([^ \t\n;]+))""", extra):
-            path = next(value for value in match.groups() if value is not None)
+        for match in re.finditer(r"""--config(?:[ \t\r\n]+|=)(?:"([^"\n]+)"|'([^'\n]+)'|([^ \t\r\n;]+))""", extra):
+            # A surrounding YAML scalar quote can be attached to a bare
+            # shell argument. Strip boundary quotes conservatively. Folded
+            # YAML line breaks are included in the separator above.
+            path = next(value for value in match.groups() if value is not None).strip("'\"")
             if posixpath.normpath(path).endswith("/ci-macos-test.toml") or path == "ci-macos-test.toml":
                 raise ValueError("unexpected direct macOS profile selection")
     if "save-if: true" in section:
@@ -325,6 +328,36 @@ class MainCacheBridgeContractTests(unittest.TestCase):
                         seed, pr = (bad, self.consumer) if side == "producer" else (self.producer, bad)
                         with self.assertRaises(ValueError):
                             validate(seed, pr)
+
+    def test_profile_command_unicode_whitespace_rejected(self) -> None:
+        for side in ("producer", "consumer"):
+            for command in (
+                "cargo test --locked -p arkst-cli --no-default-features",
+                "cargo test --locked --workspace --all-targets --all-features",
+            ):
+                source = self.producer if side == "producer" else self.consumer
+                configured = f"run: {command} {MACOS_PROFILE_ARGS}"
+                for suffix in ("\u00a0", "\u2003", "\u00a0#not-a-comment"):
+                    with self.subTest(side=side, command=command, suffix=suffix):
+                        self.assertEqual(source.count(configured), 1)
+                        bad = source.replace(configured, configured + suffix, 1)
+                        seed, pr = (bad, self.consumer) if side == "producer" else (self.producer, bad)
+                        with self.assertRaises(ValueError):
+                            validate(seed, pr)
+
+    def test_quoted_and_folded_extra_profile_commands_rejected(self) -> None:
+        for run in (
+            "run: 'cargo test --locked --config .cargo/ci-macos-test.toml'",
+            'run: "cargo test --locked --config .cargo/ci-macos-test.toml"',
+            "run: >-\n        cargo test --locked --config\n        .cargo/ci-macos-test.toml",
+        ):
+            for side in ("producer", "consumer"):
+                with self.subTest(run=run, side=side):
+                    source = self.producer if side == "producer" else self.consumer
+                    bad = source + f"\n  decoy:\n    steps:\n      - {run}\n"
+                    seed, pr = (bad, self.consumer) if side == "producer" else (self.producer, bad)
+                    with self.assertRaises(ValueError):
+                        validate(seed, pr)
 
     def test_profile_command_in_later_job_cannot_satisfy_native_step(self) -> None:
         command = "cargo test --locked --workspace --all-targets --all-features"
