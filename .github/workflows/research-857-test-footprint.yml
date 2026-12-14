@@ -92,27 +92,43 @@ jobs:
           cargo test --locked -p arkst-cli --no-default-features 2>&1 | tee "$RUNNER_TEMP/857-$VARIANT-cli.log"
           echo "CLI_SECONDS=$(($(date +%s)-start))"
           start=$(date +%s)
-          ARKST_REQUIRE_TYPST=1 cargo test --locked --workspace --all-targets --all-features 2>&1 | tee "$RUNNER_TEMP/857-$VARIANT-workspace.log"
+          ARKST_REQUIRE_TYPST=1 cargo test --locked --workspace --all-targets --all-features --message-format=json-render-diagnostics 2>&1 | tee "$RUNNER_TEMP/857-$VARIANT-workspace.log"
           echo "WORKSPACE_SECONDS=$(($(date +%s)-start))"
           du -sk target
           python3 - <<'PY'
-          import os, re
+          import json, os
           from pathlib import Path
           names = ("auto_page_break", "backend_integration", "backend_parity", "slides_backend_parity", "slides_pdf_contract")
           variant = os.environ["VARIANT"]
           expected = set(names if variant == "original" else ("consolidated",))
-          root = Path("target/debug/deps")
-          outputs = []
-          for p in root.iterdir():
-              if p.is_file() and os.access(p, os.X_OK) and re.fullmatch(r"(?:" + "|".join(expected) + r")-[0-9a-f]+", p.name):
-                  outputs.append(p)
-          assert len(outputs) == len(expected), [p.name for p in outputs]
-          assert {p.name.rsplit("-",1)[0] for p in outputs} == expected
+          log = Path(os.environ["RUNNER_TEMP"]) / f"857-{variant}-workspace.log"
+          pkg_manifest = Path("crates/arkst-typst-inprocess/Cargo.toml").resolve()
+          outputs = {}
+          for line in log.read_text().splitlines():
+              if not line.startswith("{"):
+                  continue
+              try:
+                  event = json.loads(line)
+              except json.JSONDecodeError:
+                  continue
+              if event.get("reason") != "compiler-artifact" or Path(event["manifest_path"]).resolve() != pkg_manifest:
+                  continue
+              target = event["target"]
+              if target["kind"] != ["test"]:
+                  continue
+              assert target["name"] in expected and event.get("executable"), event
+              p = Path(event["executable"]).resolve()
+              assert p.is_file() and os.access(p, os.X_OK)
+              assert target["name"] not in outputs or outputs[target["name"]] == p
+              outputs[target["name"]] = p
+          assert set(outputs) == expected, outputs
           print("SELECTED_EXE_COUNT=" + str(len(outputs)))
-          print("SELECTED_EXE_BYTES=" + str(sum(p.stat().st_size for p in outputs)))
+          print("SELECTED_EXE_BYTES=" + str(sum(p.stat().st_size for p in outputs.values())))
           print("TARGET_LOGICAL_PATH_BYTES=" + str(sum(p.stat().st_size for p in Path("target").rglob("*") if p.is_file() and not p.is_symlink())))
-          for p in outputs:
-              print(f"SELECTED_EXE {p.name} {p.stat().st_size}")
+          for name, p in outputs.items():
+              print(f"SELECTED_EXE {name} {p} {p.stat().st_size}")
+          mapfile = Path(os.environ["RUNNER_TEMP"]) / f"857-{variant}-targets.json"
+          mapfile.write_text(json.dumps({str(p): name for name, p in outputs.items()}))
           PY
           cleanup
           trap - EXIT
@@ -167,27 +183,43 @@ jobs:
           cargo test --locked -p arkst-cli --no-default-features 2>&1 | tee "$RUNNER_TEMP/857-$VARIANT-cli.log"
           echo "CLI_SECONDS=$(($(date +%s)-start))"
           start=$(date +%s)
-          ARKST_REQUIRE_TYPST=1 cargo test --locked --workspace --all-targets --all-features 2>&1 | tee "$RUNNER_TEMP/857-$VARIANT-workspace.log"
+          ARKST_REQUIRE_TYPST=1 cargo test --locked --workspace --all-targets --all-features --message-format=json-render-diagnostics 2>&1 | tee "$RUNNER_TEMP/857-$VARIANT-workspace.log"
           echo "WORKSPACE_SECONDS=$(($(date +%s)-start))"
           du -sk target
           python3 - <<'PY'
-          import os, re
+          import json, os
           from pathlib import Path
           names = ("auto_page_break", "backend_integration", "backend_parity", "slides_backend_parity", "slides_pdf_contract")
           variant = os.environ["VARIANT"]
           expected = set(names if variant == "original" else ("consolidated",))
-          root = Path("target/debug/deps")
-          outputs = []
-          for p in root.iterdir():
-              if p.is_file() and os.access(p, os.X_OK) and re.fullmatch(r"(?:" + "|".join(expected) + r")-[0-9a-f]+", p.name):
-                  outputs.append(p)
-          assert len(outputs) == len(expected), [p.name for p in outputs]
-          assert {p.name.rsplit("-",1)[0] for p in outputs} == expected
+          log = Path(os.environ["RUNNER_TEMP"]) / f"857-{variant}-workspace.log"
+          pkg_manifest = Path("crates/arkst-typst-inprocess/Cargo.toml").resolve()
+          outputs = {}
+          for line in log.read_text().splitlines():
+              if not line.startswith("{"):
+                  continue
+              try:
+                  event = json.loads(line)
+              except json.JSONDecodeError:
+                  continue
+              if event.get("reason") != "compiler-artifact" or Path(event["manifest_path"]).resolve() != pkg_manifest:
+                  continue
+              target = event["target"]
+              if target["kind"] != ["test"]:
+                  continue
+              assert target["name"] in expected and event.get("executable"), event
+              p = Path(event["executable"]).resolve()
+              assert p.is_file() and os.access(p, os.X_OK)
+              assert target["name"] not in outputs or outputs[target["name"]] == p
+              outputs[target["name"]] = p
+          assert set(outputs) == expected, outputs
           print("SELECTED_EXE_COUNT=" + str(len(outputs)))
-          print("SELECTED_EXE_BYTES=" + str(sum(p.stat().st_size for p in outputs)))
+          print("SELECTED_EXE_BYTES=" + str(sum(p.stat().st_size for p in outputs.values())))
           print("TARGET_LOGICAL_PATH_BYTES=" + str(sum(p.stat().st_size for p in Path("target").rglob("*") if p.is_file() and not p.is_symlink())))
-          for p in outputs:
-              print(f"SELECTED_EXE {p.name} {p.stat().st_size}")
+          for name, p in outputs.items():
+              print(f"SELECTED_EXE {name} {p} {p.stat().st_size}")
+          mapfile = Path(os.environ["RUNNER_TEMP"]) / f"857-{variant}-targets.json"
+          mapfile.write_text(json.dumps({str(p): name for name, p in outputs.items()}))
           PY
           cleanup
           trap - EXIT
@@ -198,7 +230,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import os, re
+          import json, os, re
           from pathlib import Path
           from collections import Counter
           names = ("auto_page_break", "backend_integration", "backend_parity", "slides_backend_parity", "slides_pdf_contract")
@@ -209,10 +241,16 @@ jobs:
               other = Counter()
               groups = []
               current = None
+              targets = json.loads((Path(os.environ["RUNNER_TEMP"]) / f"857-{variant}-targets.json").read_text()) if phase == "workspace" else {}
+              seen = set()
               for line in text.splitlines():
-                  m = re.search(r"Running tests/([A-Za-z0-9_]+)\.rs\s+\(", line)
+                  m = re.search(r"Running tests/([A-Za-z0-9_]+)\.rs\s+\((.+)\)\s*$", line)
                   if m:
-                      current = m.group(1)
+                      name, executable = m.groups()
+                      current = targets.get(str(Path(executable).resolve()))
+                      if current is not None:
+                          assert current == name
+                          seen.add(current)
                   elif re.search(r"Running (?:unittests|tests|benches)|Doc-tests", line):
                       current = None
                   m = re.fullmatch(r"test (.+?) \.\.\. (ok|ignored|FAILED)(?:\s.*)?", line)
@@ -228,6 +266,7 @@ jobs:
                   m = re.search(r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out", line)
                   if m:
                       groups.append(tuple(map(int,m.groups())))
+              assert seen == set(targets.values()), (phase, variant, seen, targets)
               assert groups and all(g[1] == 0 for g in groups)
               assert sum(other.values()) + sum(selected.values()) == sum(g[0]+g[2] for g in groups)
               return selected, other, groups
