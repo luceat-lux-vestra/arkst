@@ -1,0 +1,56 @@
+name: Research - bundled LLD Windows correction (857)
+on:
+  push:
+    branches: ['exp/857-bundled-lld-preflight']
+    paths: ['.github/workflows/research-857-windows-lld.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Probe existing stable MSVC-flavor LLD without package installation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Assert-Native { if ($LASTEXITCODE -ne 0) { throw "Native command failed: $LASTEXITCODE" } }
+          $version = rustup run stable rustc -vV
+          Assert-Native
+          $version | Write-Output
+          $target = ($version | Where-Object { $_ -match '^host: ' }) -replace '^host: ', ''
+          if ($target -notmatch 'windows-msvc$') { throw "Unexpected Rust host $target" }
+          $sysroot = rustup run stable rustc --print sysroot
+          Assert-Native
+          $lld = Join-Path $sysroot "lib/rustlib/$target/bin/rust-lld.exe"
+          if (-not (Test-Path -LiteralPath $lld -PathType Leaf)) { throw "Bundled rust-lld unavailable" }
+          Get-FileHash -Algorithm SHA256 -LiteralPath $lld
+          rustup run stable $lld -flavor link --version
+          Assert-Native
+          $work = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Path $work | Out-Null
+          Push-Location $work
+          try {
+            @'
+          #[test]
+          fn normal() { assert_eq!(2 + 2, 4); }
+          #[test]
+          #[should_panic(expected = "preflight panic")]
+          fn unwinding() { panic!("preflight panic"); }
+          '@ | Set-Content -Encoding utf8 probe.rs
+            rustup run stable rustc --test -C debuginfo=1 probe.rs -o baseline.exe
+            Assert-Native
+            & .\baseline.exe
+            Assert-Native
+            rustup run stable rustc --test -C debuginfo=1 -C "linker=$lld" -C linker-flavor=lld-link probe.rs -o candidate.exe
+            Assert-Native
+            & .\candidate.exe
+            Assert-Native
+            Get-Item baseline.exe,candidate.exe,baseline.pdb,candidate.pdb | Select-Object Name,Length
+            Write-Output "PRECHECK=PASS; PDB presence only; no Arkst compatibility or performance claim"
+          } finally {
+            Pop-Location
+            Remove-Item -LiteralPath $work -Recurse -Force
+          }
