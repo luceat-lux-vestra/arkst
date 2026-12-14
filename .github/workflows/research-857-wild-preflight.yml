@@ -1,0 +1,61 @@
+name: Research - ARM64 Wild linker preflight (857)
+on:
+  push:
+    branches: ['exp/857-wild-preflight']
+    paths: ['.github/workflows/research-857-wild-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Verify and compare mold and Wild availability and Rust linking
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          rustup run stable rustc -vV
+          clang_path="$(command -v clang)"
+          "$clang_path" --version
+          cat /etc/os-release
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          start=$SECONDS
+          curl --fail --location --retry 2 --output mold.tar.gz https://github.com/rui314/mold/releases/download/v3.0.0/mold-3.0.0-aarch64-linux.tar.gz
+          echo '52c759d3689babaea4c42af2f31062a74ab83e17ffb5a8090232534c67b70577  mold.tar.gz' | sha256sum --check --strict
+          mkdir mold
+          tar -xzf mold.tar.gz -C mold --strip-components=1
+          mold="$work/mold/bin/mold"
+          test -x "$mold"
+          "$mold" --version
+          echo "MOLD_SETUP_SECONDS=$((SECONDS-start))"
+          start=$SECONDS
+          curl --fail --location --retry 2 --output wild.tar.gz https://github.com/wild-linker/wild/releases/download/0.11.0/wild-linker-0.11.0-aarch64-unknown-linux-gnu.tar.gz
+          echo 'd8c77589f3024230bab58a7792abd4a3871cf097b2342004e1204850f1406071  wild.tar.gz' | sha256sum --check --strict
+          mkdir wild
+          tar -xzf wild.tar.gz -C wild
+          mapfile -t wild_bins < <(find "$work/wild" -type f -name wild -perm -u+x)
+          test "${#wild_bins[@]}" = 1
+          wild="${wild_bins[0]}"
+          "$wild" --version
+          echo "WILD_SETUP_SECONDS=$((SECONDS-start))"
+          cat > probe.rs <<'RS'
+          #[test]
+          fn normal() { assert_eq!(2 + 2, 4); }
+          #[test]
+          #[should_panic(expected = "preflight panic")]
+          fn unwinding() { panic!("preflight panic"); }
+          RS
+          for variant in mold wild; do
+            if [[ "$variant" == mold ]]; then linker="$mold"; else linker="$wild"; fi
+            printf '#!/bin/bash\nexec "%s" "$@" --ld-path="%s"\n' "$clang_path" "$linker" > "$work/$variant-driver"
+            chmod +x "$work/$variant-driver"
+            rustup run stable rustc --test -D warnings -C debuginfo=1 -C "linker=$work/$variant-driver" probe.rs -o "$variant-test"
+            "./$variant-test"
+            readelf -p .comment "$variant-test" | tee "$variant-comment"
+            grep -iq "$variant" "$variant-comment"
+            stat -c '%n %s bytes' "$variant-test"
+          done
+          echo 'PRECHECK=PASS; minimal native compatibility only, not comparative performance evidence'
