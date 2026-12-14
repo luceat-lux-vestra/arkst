@@ -10,7 +10,7 @@ Arkst retains a single checked-in CodeQL advanced-setup authority: `.github/work
 - Each language retains **two** 90-day evidence artifacts: the unaltered original SARIF and a source-identity manifest binding repository, canonical workflow path/ref/SHA, event SHA, candidate SHA/tree, checkout SHA, run ID/attempt, and language.
 - The current SARIF verifier parses the original bytes afresh. It requires SARIF 2.1.0, successful CodeQL invocations, matching language category/query pack, complete expected-vs-extracted source diagnostics, no Rust extraction warnings/tool errors, the reviewed **17 Actions + 17 Rust security rule IDs**, valid result-to-rule references, parseable security severities, and zero High/Critical findings (security severity >= 7.0). Raw SARIF SHA-256 is reported. A descriptor-count threshold is deliberately **not** used as a proxy for executed query coverage.
 - Workflow success alone is insufficient. Missing/expired/ambiguous artifacts, missing language jobs, malformed SARIF/manifests, rerun ambiguity, source drift, reduced extraction/security coverage, or High/Critical findings fail closed.
-- Check in GitHub Settings that **Default Setup is disabled** to avoid a second scanning authority; administration settings remain a manual control.
+- **Default Setup must remain disabled** to avoid a second scanning authority. Verify the administrative setting under the [scoped live ruleset evidence policy](MERGE_GATE_POLICY.md#live-ruleset-evidence); missing evidence remains UNVERIFIED.
 
 ## Nonpublishing release-candidate preflight
 

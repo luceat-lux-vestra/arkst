@@ -688,7 +688,7 @@ def cmd_verify(args: argparse.Namespace) -> None:
         ruleset = json.loads(Path(args.ruleset_json).read_text(encoding="utf-8"))
     verify_repository(root, policy, ruleset)
     if ruleset is not None and "bypass_actors" not in ruleset:
-        print("MANUAL_READBACK_REQUIRED: Protect main bypass_actors omitted")
+        print("UNVERIFIED: Protect main bypass_actors omitted; see scoped live ruleset evidence policy")
     print("merge-gate policy verified")
 
 
