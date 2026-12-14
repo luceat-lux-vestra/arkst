@@ -119,8 +119,13 @@ cannot verify an affected required control. Never bypass native enforcement.
 The recurring hardening drift audit and automatic issue reporter are retired
 under #850. Existing canonical product, release, security, supply-chain,
 reference and license checks retain their separate authority. Preserve
-explicit release protection verification before actual publication: validate
-an authorized saved live `Protect main` response using the existing
+explicit release protection verification before actual publication. For each
+publication preflight, retrieve fresh authorized live responses for both
+`Protect main` and the release-tag ruleset; bind evidence to the current
+candidate, ruleset identity and readback time. Repeat if relevant source,
+settings or release scope changes before publication; stale, missing or
+mismatched required evidence blocks publication. Validate the freshly saved
+`Protect main` response using the existing
 `python3 tools/ci/verify_gate_policy.py verify --ruleset-json <response-file>`
 against the checked-in policy and verifier's required rule inventory (including
 active enforcement, exact scope, review/status settings and producer binding).
