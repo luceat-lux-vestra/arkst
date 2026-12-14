@@ -121,10 +121,14 @@ under #850. Existing canonical product, release, security, supply-chain,
 reference and license checks retain their separate authority. Preserve
 explicit release protection verification before actual publication. For each
 publication preflight, retrieve fresh authorized live responses for both
-`Protect main` and the release-tag ruleset; bind evidence to the current
-candidate, ruleset identity and readback time. Repeat if relevant source,
-settings or release scope changes before publication; stale, missing or
-mismatched required evidence blocks publication. Validate the freshly saved
+`Protect main` and the release-tag ruleset immediately before the first
+external release mutation, in the same uninterrupted publication operation.
+Bind evidence to the current candidate, ruleset identity and readback time.
+A paused or resumed publication operation requires a new preflight before
+its next external release mutation, even when no change is known. Repeat
+if relevant source, settings or release scope changes. Stale, missing or
+mismatched required evidence blocks publication. This is an operator
+publication boundary, not a continuous monitoring guarantee. Validate the freshly saved
 `Protect main` response using the existing
 `python3 tools/ci/verify_gate_policy.py verify --ruleset-json <response-file>`
 against the checked-in policy and verifier's required rule inventory (including
