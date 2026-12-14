@@ -113,17 +113,22 @@ remain UNVERIFIED, never PASS; unrelated unreadable fields do not block
 ordinary merges. Known material relevant drift or missing evidence for a
 triggered required control blocks the affected operation. Explicit malformed
 or nonempty bypass data remains a failure. Keep the existing readable
-ruleset verification; targeted administrator evidence is mandatory when
-triggered, not a new routine per-PR check. Never bypass native enforcement.
+ruleset verification. Require evidence for every triggered required control;
+require targeted administrator readback only when ordinary authorized access
+cannot verify an affected required control. Never bypass native enforcement.
 
 The recurring hardening drift audit and automatic issue reporter are retired
 under #850. Existing canonical product, release, security, supply-chain,
 reference and license checks retain their separate authority. Preserve
-explicit release main/tag protection (complete comparison against the accepted
-ruleset policy, including scope, rule inventory, review/status settings,
-producer binding and empty bypass lists) and immutable tag/source identity
-verification before actual publication, plus applicable security reporting,
-ownership, privileged workflow and other release obligations. Initial-adoption evidence in #848 remains separately owned and
+explicit release protection verification before actual publication: compare
+`Protect main` against `.github/gate-policy.toml` (scope, rule inventory,
+review/status settings, producer binding and explicit empty bypass list), and
+compare the immutable release-tag ruleset against
+[the distribution policy](DISTRIBUTION_POLICY.md) (active `refs/tags/v*`
+scope, update/deletion protection and explicit empty bypass list). Branch
+review/status settings do not apply to tags. Preserve immutable tag/source
+identity verification and applicable security reporting, ownership,
+privileged workflow and other release obligations. Initial-adoption evidence in #848 remains separately owned and
 unverified where missing. No recurring or blanket manual audit, replacement
 checker, new required context or dedicated credential. Out-of-band settings
 drift may not be detected immediately. This adopts
