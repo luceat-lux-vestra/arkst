@@ -56,6 +56,32 @@ def validate_seed_paths(producer: str) -> None:
 
 
 
+def job_body(workflow: str, job: str) -> str:
+    """Bound a job to its top-level sibling header."""
+    match = re.search(rf"(?m)^  {re.escape(job)}:\n", workflow)
+    if not match:
+        raise ValueError(f"missing job {job}")
+    return re.split(r"(?m)^  [^ \n#][^\n]*:\s*$", workflow[match.end():], maxsplit=1)[0]
+
+
+def step_body(job: str, name: str) -> str:
+    """Bound a named step, including when followed by an unnamed step."""
+    matches = list(re.finditer(rf"(?m)^      - name: {re.escape(name)}\s*$", job))
+    if len(matches) != 1:
+        raise ValueError(f"expected one step {name}")
+    return re.split(r"(?m)^      - ", job[matches[0].end():], maxsplit=1)[0]
+
+
+def require_profile_key(step: str) -> None:
+    match = re.search(r"(?m)^        with:\n((?:          [^\n]*\n|[ \t]*\n)+)", step + "\n")
+    if not match:
+        raise ValueError("missing cache with mapping")
+    fields = re.findall(r"(?m)^          ([\w-]+):[ \t]*(.*?)$", match.group(1))
+    keys = [value for name, value in fields if name == "key"]
+    if keys != [MACOS_PROFILE_KEY] or any(name == "shared-key" for name, _ in fields):
+        raise ValueError("macOS profile cache identity must use exactly the expected key input")
+
+
 def validate(producer: str, consumer: str) -> None:
     """Refuse a cache producer that cannot populate the PR test cache family."""
     def require(haystack: str, needle: str, reason: str) -> None:
@@ -78,7 +104,8 @@ def validate(producer: str, consumer: str) -> None:
     require(producer.split("\n  test:\n", 1)[0], 'CARGO_INCREMENTAL: "0"', "ARM producer incremental policy")
 
     require(producer, "\n  test:\n", "matching PR job ID")
-    seed = producer.split("\n  test:\n", 1)[1]
+    seed = job_body(producer, "test")
+    test_consumer = job_body(consumer, "test")
     require(seed, "os: [macos-latest, windows-latest]", "both platforms")
     require(seed, "runs-on: " + "$" + "{{ matrix.os }}", "OS-matched runner")
     require(seed, "test \"$GITHUB_REF\" = \"refs/heads/$DEFAULT_BRANCH\"", "main authority")
@@ -93,7 +120,7 @@ def validate(producer: str, consumer: str) -> None:
     ):
         step_prefix = "      - name: " + named_step + "\n"
         require(seed, step_prefix, "main producer step identity")
-        body = seed.split(step_prefix, 1)[1].split("      - name:", 1)[0]
+        body = step_body(seed, named_step)
         require(body, cache_miss_guard, "cache-hit skip protection")
 
     require(seed, "save-if: " + "$" + "{{ github.ref == 'refs/heads/main' }}", "main-only cache writer")
@@ -113,24 +140,31 @@ def validate(producer: str, consumer: str) -> None:
 
     name = "      - name: Restore Rust cache (macOS/Windows)"
     require(consumer, name, "PR restore-only cache")
-    section = consumer.split(name, 1)[1].split("      - name:", 1)[0]
+    section = step_body(test_consumer, "Restore Rust cache (macOS/Windows)")
     require(section, RUST_CACHE, "same pinned PR Rust cache action")
     require(section, "matrix.os != 'ubuntu-26.04-arm'", "non-Linux matrix guard")
     require(section, "save-if: false", "PR cannot create per-merge-ref cache")
     # The profile must select the same workload and distinct fallback family
     # in the producer and consumer, without changing the Windows cache key.
-    seed_cache = seed.split("      - name: Restore and populate protected-main Rust test cache", 1)[1].split("      - name:", 1)[0]
-    require(seed_cache, f"key: {MACOS_PROFILE_KEY}", "producer macOS profile cache identity")
-    require(section, f"key: {MACOS_PROFILE_KEY}", "consumer macOS profile cache identity")
-    test_consumer = consumer.split("\n  test:\n", 1)[1]
-    for command in (
-        "cargo test --locked -p arkst-cli --no-default-features",
-        "cargo test --locked --workspace --all-targets --all-features",
+    seed_cache = step_body(seed, "Restore and populate protected-main Rust test cache")
+    require_profile_key(seed_cache)
+    require_profile_key(section)
+    for job, workspace_step in (
+        (seed, "Test workspace (Typst required)"),
+        (test_consumer, "Test (Typst required)"),
     ):
-        require(seed, f"run: {command} {MACOS_PROFILE_ARGS}", "producer macOS test profile")
-        require(test_consumer, f"run: {command} {MACOS_PROFILE_ARGS}", "consumer macOS test profile")
-    if MACOS_PROFILE_ARGS in consumer.split("\n  test:\n", 1)[0] or MACOS_PROFILE_ARGS in producer.split("\n  test:\n", 1)[0]:
-        raise ValueError("macOS test profile escaped platform test jobs")
+        for name, command in (
+            ("Test default CLI feature boundary", "cargo test --locked -p arkst-cli --no-default-features"),
+            (workspace_step, "cargo test --locked --workspace --all-targets --all-features"),
+        ):
+            step = step_body(job, name)
+            actual = re.findall(r"(?m)^        run: (.*?)$", step)
+            if actual != [f"{command} {MACOS_PROFILE_ARGS}"]:
+                raise ValueError(f"macOS test profile missing from {name}")
+        require(step_body(job, workspace_step), 'ARKST_REQUIRE_TYPST: "1"', "Typst required workspace")
+    for workflow, job in ((producer, seed), (consumer, test_consumer)):
+        if workflow.count(MACOS_PROFILE_ARGS) != 2 or job.count(MACOS_PROFILE_ARGS) != 2:
+            raise ValueError("macOS test profile escaped platform test steps")
     if "save-if: true" in section:
         raise ValueError("PR Rust cache must not be writable")
     # This CI-only LGPL-3.0 action was already pinned in CI before the
@@ -175,11 +209,40 @@ class MainCacheBridgeContractTests(unittest.TestCase):
 
     def test_macos_profile_applies_to_both_test_commands(self) -> None:
         for side in ("producer", "consumer"):
-            with self.subTest(side=side):
-                seed = self.producer.replace(" " + MACOS_PROFILE_ARGS, "", 1) if side == "producer" else self.producer
-                pr = self.consumer.replace(" " + MACOS_PROFILE_ARGS, "", 1) if side == "consumer" else self.consumer
-                with self.assertRaises(ValueError):
-                    validate(seed, pr)
+            for command in (
+                "cargo test --locked -p arkst-cli --no-default-features",
+                "cargo test --locked --workspace --all-targets --all-features",
+            ):
+                with self.subTest(side=side, command=command):
+                    source = self.producer if side == "producer" else self.consumer
+                    configured = f"run: {command} {MACOS_PROFILE_ARGS}"
+                    self.assertEqual(source.count(configured), 1)
+                    bad = source.replace(configured, f"run: {command}", 1)
+                    seed, pr = (bad, self.consumer) if side == "producer" else (self.producer, bad)
+                    with self.assertRaises(ValueError):
+                        validate(seed, pr)
+
+    def test_profile_command_in_later_job_cannot_satisfy_native_step(self) -> None:
+        command = "cargo test --locked --workspace --all-targets --all-features"
+        configured = f"run: {command} {MACOS_PROFILE_ARGS}"
+        bad = self.consumer.replace(configured, f"run: {command}", 1)
+        bad += f"\n  decoy:\n    steps:\n      - name: Decoy\n        {configured}\n"
+        with self.assertRaises(ValueError):
+            validate(self.producer, bad)
+
+    def test_shared_key_cannot_replace_or_override_profile_key(self) -> None:
+        for side in ("producer", "consumer"):
+            for replacement in (
+                f"shared-key: {MACOS_PROFILE_KEY}",
+                f"key: {MACOS_PROFILE_KEY}\n          shared-key: other",
+            ):
+                with self.subTest(side=side, replacement=replacement):
+                    source = self.producer if side == "producer" else self.consumer
+                    bad = source.replace(f"key: {MACOS_PROFILE_KEY}", replacement, 1)
+                    self.assertNotEqual(bad, source)
+                    seed, pr = (bad, self.consumer) if side == "producer" else (self.producer, bad)
+                    with self.assertRaises(ValueError):
+                        validate(seed, pr)
 
     def test_dependency_only_seed_scope(self) -> None:
         validate_seed_paths(self.producer)

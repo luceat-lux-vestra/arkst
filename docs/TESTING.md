@@ -94,11 +94,14 @@ profile-content cache key separates both exact and fallback macOS caches from th
 previous configuration; the first run after migration may be cold. The existing
 main-only producer remains the only reusable platform-cache writer.
 
-The [combined paired macOS experiment](https://github.com/luceat-lux-vestra/arkst/actions/runs/49262860365)
-measured target logical bytes 10.307 GB to 7.627 GB and mean cache-restore through
-workspace completion 245.50 s to 197.75 s with the consolidated test harness.
-These are warm-cache experimental results, not whole Merge Gate timing or a
-promise of identical savings in every run.
+The [profile-only paired experiment](https://github.com/luceat-lux-vestra/arkst/actions/runs/49257912349)
+measured 1.996 GB less logical target data, a 46.15% smaller compressed archive,
+and mean cache-restore through workspace completion of 243 s to 196 s.
+The separate [combined experiment](https://github.com/luceat-lux-vestra/arkst/actions/runs/49262860365)
+changed both the test harness (#858) and dependency debug profile: logical target
+10.307 GB to 7.627 GB and mean restore-through-workspace 245.50 s to 197.75 s.
+The combined gains cannot be attributed to the profile alone. Both are warm-cache
+experimental results, not whole Merge Gate timing or guaranteed production gains.
 
 ## Typst Integration Tests
 
