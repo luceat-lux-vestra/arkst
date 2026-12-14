@@ -123,12 +123,18 @@ explicit release protection verification before actual publication. For each
 publication preflight, retrieve fresh authorized live responses for both
 `Protect main` and the release-tag ruleset immediately before the first
 external release mutation, in the same uninterrupted publication operation.
-Bind evidence to the current candidate, ruleset identity and readback time.
+This includes creating a release tag locally or remotely, pushing a tag,
+creating a release, uploading assets, and changing release visibility.
+Bind evidence to the candidate, current protected-main policy revision,
+ruleset identities and readback time. Use the verifier and policy from an
+exact checkout of current protected `main`, not a historical candidate
+checkout; keep exact-candidate CodeQL, tag and artifact proof separate.
 A paused or resumed publication operation requires a new preflight before
 its next external release mutation, even when no change is known. Repeat
-if relevant source, settings or release scope changes. Stale, missing or
-mismatched required evidence blocks publication. This is an operator
-publication boundary, not a continuous monitoring guarantee. Validate the freshly saved
+if relevant source, current policy revision, settings or release scope
+changes. Stale, missing or mismatched required evidence blocks publication. This is an operator
+publication boundary, not a continuous monitoring guarantee. From the
+verified current-main checkout, validate the freshly saved
 `Protect main` response using the existing
 `python3 tools/ci/verify_gate_policy.py verify --ruleset-json <response-file>`
 against the checked-in policy and verifier's required rule inventory (including
@@ -141,7 +147,8 @@ scope, update/deletion protection and explicit empty bypass list). Branch
 review/status settings do not apply to tags. Preserve immutable tag/source
 identity verification and applicable security reporting, ownership,
 privileged workflow and other release obligations. Initial-adoption evidence
-in #848 remains separately owned and unverified where missing. No recurring or blanket manual audit, replacement
-checker, new required context or dedicated credential. Out-of-band settings
+in #848 remains separately owned and unverified where missing. No recurring
+or blanket manual audit, replacement checker, new required context or
+dedicated credential. Out-of-band settings
 drift may not be detected immediately. This adopts
 [EG #59](https://github.com/luceat-lux-vestra/engineering-governance/issues/59).
