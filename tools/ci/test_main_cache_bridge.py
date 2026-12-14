@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 import tomllib
 
+from verify_gate_policy import _scalar, _strip_comment
+
 ROOT = Path(__file__).resolve().parents[2]
 PRODUCER = ROOT / ".github/workflows/sccache-main-producer.yml"
 CONSUMER = ROOT / ".github/workflows/ci.yml"
@@ -57,28 +59,71 @@ def validate_seed_paths(producer: str) -> None:
 
 
 def job_body(workflow: str, job: str) -> str:
-    """Bound a job to its top-level sibling header."""
-    match = re.search(rf"(?m)^  {re.escape(job)}:\n", workflow)
-    if not match:
-        raise ValueError(f"missing job {job}")
-    return re.split(r"(?m)^  [^ \n#][^\n]*:\s*$", workflow[match.end():], maxsplit=1)[0]
+    """Bound a job to its top-level sibling header, ignoring comments."""
+    lines = workflow.splitlines()
+    matches = [
+        i for i, line in enumerate(lines)
+        if _strip_comment(line) == f"  {job}:"
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"expected one job {job}")
+    body = []
+    for line in lines[matches[0] + 1:]:
+        clean = _strip_comment(line)
+        if clean.strip() and len(clean) - len(clean.lstrip(" ")) <= 2:
+            break
+        body.append(line)
+    return "\n".join(body)
 
 
 def step_body(job: str, name: str) -> str:
     """Bound a named step, including when followed by an unnamed step."""
-    matches = list(re.finditer(rf"(?m)^      - name: {re.escape(name)}\s*$", job))
+    lines = job.splitlines()
+    matches = [
+        i for i, line in enumerate(lines)
+        if _strip_comment(line) == f"      - name: {name}"
+    ]
     if len(matches) != 1:
         raise ValueError(f"expected one step {name}")
-    return re.split(r"(?m)^      - ", job[matches[0].end():], maxsplit=1)[0]
+    body = []
+    for line in lines[matches[0] + 1:]:
+        if line.startswith("      - "):
+            break
+        body.append(line)
+    return "\n".join(body)
+
+
+def scalar_fields(step: str, mapping: str) -> dict[str, str]:
+    """Read the restricted block mapping used by the cache and test steps.
+
+    Reject duplicate keys, unsupported mapping syntax and non-scalar fields.
+    """
+    lines = [_strip_comment(line) for line in step.splitlines()]
+    matches = [
+        i for i, line in enumerate(lines)
+        if re.match(rf"^        {re.escape(mapping)}:", line)
+    ]
+    if len(matches) != 1 or lines[matches[0]] != f"        {mapping}:":
+        raise ValueError(f"expected one block mapping {mapping}")
+    fields: dict[str, str] = {}
+    for line in lines[matches[0] + 1:]:
+        if not line.strip():
+            continue
+        if len(line) - len(line.lstrip(" ")) <= 8:
+            break
+        field = re.fullmatch(r"""          (['"]?)([\w-]+)\1:[ \t]*(.+)""", line)
+        if not field:
+            raise ValueError(f"unsupported scalar field in {mapping}: {line!r}")
+        key = field.group(2)
+        if key in fields:
+            raise ValueError(f"duplicate {mapping} field {key}")
+        fields[key] = _scalar(field.group(3))
+    return fields
 
 
 def require_profile_key(step: str) -> None:
-    match = re.search(r"(?m)^        with:\n((?:          [^\n]*\n|[ \t]*\n)+)", step + "\n")
-    if not match:
-        raise ValueError("missing cache with mapping")
-    fields = re.findall(r"(?m)^          ([\w-]+):[ \t]*(.*?)$", match.group(1))
-    keys = [value for name, value in fields if name == "key"]
-    if keys != [MACOS_PROFILE_KEY] or any(name == "shared-key" for name, _ in fields):
+    fields = scalar_fields(step, "with")
+    if fields.get("key") != MACOS_PROFILE_KEY or "shared-key" in fields:
         raise ValueError("macOS profile cache identity must use exactly the expected key input")
 
 
@@ -161,9 +206,12 @@ def validate(producer: str, consumer: str) -> None:
             actual = re.findall(r"(?m)^        run: (.*?)$", step)
             if actual != [f"{command} {MACOS_PROFILE_ARGS}"]:
                 raise ValueError(f"macOS test profile missing from {name}")
-        require(step_body(job, workspace_step), 'ARKST_REQUIRE_TYPST: "1"', "Typst required workspace")
+        if scalar_fields(step_body(job, workspace_step), "env").get("ARKST_REQUIRE_TYPST") != "1":
+            raise ValueError("Typst required workspace must set ARKST_REQUIRE_TYPST=1")
     for workflow, job in ((producer, seed), (consumer, test_consumer)):
-        if workflow.count(MACOS_PROFILE_ARGS) != 2 or job.count(MACOS_PROFILE_ARGS) != 2:
+        active = "\n".join(_strip_comment(line) for line in workflow.splitlines())
+        if (active.count(MACOS_PROFILE_ARGS) != 2 or job.count(MACOS_PROFILE_ARGS) != 2
+                or active.count(".cargo/ci-macos-test.toml") != 3):
             raise ValueError("macOS test profile escaped platform test steps")
     if "save-if: true" in section:
         raise ValueError("PR Rust cache must not be writable")
@@ -226,15 +274,21 @@ class MainCacheBridgeContractTests(unittest.TestCase):
         command = "cargo test --locked --workspace --all-targets --all-features"
         configured = f"run: {command} {MACOS_PROFILE_ARGS}"
         bad = self.consumer.replace(configured, f"run: {command}", 1)
-        bad += f"\n  decoy:\n    steps:\n      - name: Decoy\n        {configured}\n"
-        with self.assertRaises(ValueError):
-            validate(self.producer, bad)
+        for header in ("  decoy:", "  decoy: # sibling job"):
+            with self.subTest(header=header):
+                candidate = bad + f"\n{header}\n    steps:\n      - name: Decoy\n        {configured}\n"
+                with self.assertRaises(ValueError):
+                    validate(self.producer, candidate)
 
     def test_shared_key_cannot_replace_or_override_profile_key(self) -> None:
         for side in ("producer", "consumer"):
             for replacement in (
                 f"shared-key: {MACOS_PROFILE_KEY}",
+                f"'shared-key': {MACOS_PROFILE_KEY}",
+                f'"shared-key": {MACOS_PROFILE_KEY}',
                 f"key: {MACOS_PROFILE_KEY}\n          shared-key: other",
+                f"key: {MACOS_PROFILE_KEY}\n          'shared-key': other",
+                f'key: {MACOS_PROFILE_KEY}\n          "shared-key": other',
             ):
                 with self.subTest(side=side, replacement=replacement):
                     source = self.producer if side == "producer" else self.consumer
@@ -243,6 +297,24 @@ class MainCacheBridgeContractTests(unittest.TestCase):
                     seed, pr = (bad, self.consumer) if side == "producer" else (self.producer, bad)
                     with self.assertRaises(ValueError):
                         validate(seed, pr)
+
+    def test_commented_typst_requirement_is_not_a_requirement(self) -> None:
+        for side in ("producer", "consumer"):
+            with self.subTest(side=side):
+                source = self.producer if side == "producer" else self.consumer
+                # Producer also has the Linux job; mutate the profiled step only.
+                command = f"cargo test --locked --workspace --all-targets --all-features {MACOS_PROFILE_ARGS}"
+                original = f'run: {command}\n        env:\n          ARKST_REQUIRE_TYPST: "1"'
+                bad = source.replace(original, f'run: {command}\n        env:\n          # ARKST_REQUIRE_TYPST: "1"\n          UNUSED: "1"', 1)
+                self.assertNotEqual(bad, source)
+                seed, pr = (bad, self.consumer) if side == "producer" else (self.producer, bad)
+                with self.assertRaises(ValueError):
+                    validate(seed, pr)
+
+    def test_direct_profile_use_outside_native_steps_rejected(self) -> None:
+        bad = self.consumer + "\n  decoy:\n    steps:\n      - run: cargo check --config .cargo/ci-macos-test.toml\n"
+        with self.assertRaises(ValueError):
+            validate(self.producer, bad)
 
     def test_dependency_only_seed_scope(self) -> None:
         validate_seed_paths(self.producer)
