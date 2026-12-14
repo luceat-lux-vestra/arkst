@@ -9,7 +9,8 @@ from pathlib import Path
 import re
 import tomllib
 
-from verify_gate_policy import _scalar, _strip_comment
+import posixpath
+
 
 ROOT = Path(__file__).resolve().parents[2]
 PRODUCER = ROOT / ".github/workflows/sccache-main-producer.yml"
@@ -58,18 +59,43 @@ def validate_seed_paths(producer: str) -> None:
 
 
 
+def strip_yaml_comment(line: str) -> str:
+    """Preserve literal hashes in plain scalars; only separated # starts a comment."""
+    single = double = escaped = False
+    for i, char in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\" and double:
+            escaped = True
+        elif char == "'" and not double:
+            single = not single
+        elif char == '"' and not single:
+            double = not double
+        elif char == "#" and not single and not double and (i == 0 or line[i - 1].isspace()):
+            return line[:i].rstrip()
+    return line.rstrip()
+
+
+def scalar(value: str) -> str:
+    value = strip_yaml_comment(value).strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        return value[1:-1]
+    return value
+
+
 def job_body(workflow: str, job: str) -> str:
     """Bound a job to its top-level sibling header, ignoring comments."""
     lines = workflow.splitlines()
     matches = [
         i for i, line in enumerate(lines)
-        if _strip_comment(line) == f"  {job}:"
+        if strip_yaml_comment(line) == f"  {job}:"
     ]
     if len(matches) != 1:
         raise ValueError(f"expected one job {job}")
     body = []
     for line in lines[matches[0] + 1:]:
-        clean = _strip_comment(line)
+        clean = strip_yaml_comment(line)
         if clean.strip() and len(clean) - len(clean.lstrip(" ")) <= 2:
             break
         body.append(line)
@@ -81,13 +107,13 @@ def step_body(job: str, name: str) -> str:
     lines = job.splitlines()
     matches = [
         i for i, line in enumerate(lines)
-        if _strip_comment(line) == f"      - name: {name}"
+        if strip_yaml_comment(line) == f"      - name: {name}"
     ]
     if len(matches) != 1:
         raise ValueError(f"expected one step {name}")
     body = []
     for line in lines[matches[0] + 1:]:
-        if line.startswith("      - "):
+        if re.match(r"^      -(?:[ \t]|$)", line):
             break
         body.append(line)
     return "\n".join(body)
@@ -98,7 +124,7 @@ def scalar_fields(step: str, mapping: str) -> dict[str, str]:
 
     Reject duplicate keys, unsupported mapping syntax and non-scalar fields.
     """
-    lines = [_strip_comment(line) for line in step.splitlines()]
+    lines = [strip_yaml_comment(line) for line in step.splitlines()]
     matches = [
         i for i, line in enumerate(lines)
         if re.match(rf"^        {re.escape(mapping)}:", line)
@@ -117,14 +143,14 @@ def scalar_fields(step: str, mapping: str) -> dict[str, str]:
         key = field.group(2)
         if key in fields:
             raise ValueError(f"duplicate {mapping} field {key}")
-        fields[key] = _scalar(field.group(3))
+        fields[key] = scalar(field.group(3))
     return fields
 
 
-def require_profile_key(step: str) -> None:
+def require_profile_key(step: str, save_if: str) -> None:
     fields = scalar_fields(step, "with")
-    if fields.get("key") != MACOS_PROFILE_KEY or "shared-key" in fields:
-        raise ValueError("macOS profile cache identity must use exactly the expected key input")
+    if fields != {"key": MACOS_PROFILE_KEY, "save-if": save_if}:
+        raise ValueError("platform cache inputs must match the exact role-specific contract")
 
 
 def validate(producer: str, consumer: str) -> None:
@@ -192,8 +218,8 @@ def validate(producer: str, consumer: str) -> None:
     # The profile must select the same workload and distinct fallback family
     # in the producer and consumer, without changing the Windows cache key.
     seed_cache = step_body(seed, "Restore and populate protected-main Rust test cache")
-    require_profile_key(seed_cache)
-    require_profile_key(section)
+    require_profile_key(seed_cache, "${{ github.ref == 'refs/heads/main' }}")
+    require_profile_key(section, "false")
     for job, workspace_step in (
         (seed, "Test workspace (Typst required)"),
         (test_consumer, "Test (Typst required)"),
@@ -208,11 +234,18 @@ def validate(producer: str, consumer: str) -> None:
                 raise ValueError(f"macOS test profile missing from {name}")
         if scalar_fields(step_body(job, workspace_step), "env").get("ARKST_REQUIRE_TYPST") != "1":
             raise ValueError("Typst required workspace must set ARKST_REQUIRE_TYPST=1")
-    for workflow, job in ((producer, seed), (consumer, test_consumer)):
-        active = "\n".join(_strip_comment(line) for line in workflow.splitlines())
-        if (active.count(MACOS_PROFILE_ARGS) != 2 or job.count(MACOS_PROFILE_ARGS) != 2
-                or active.count(".cargo/ci-macos-test.toml") != 3):
+    for workflow in (producer, consumer):
+        active = "\n".join(strip_yaml_comment(line) for line in workflow.splitlines())
+        if active.count(MACOS_PROFILE_ARGS) != 2:
             raise ValueError("macOS test profile escaped platform test steps")
+        # The two exact named commands are already required. Check additional
+        # literal --config selections, not ordinary references to the filename.
+        # This is a restricted workflow contract, not a general shell parser.
+        extra = active.replace(MACOS_PROFILE_ARGS, "")
+        for match in re.finditer(r"""--config(?:[ \t]+|=)(?:"([^"\n]+)"|'([^'\n]+)'|([^ \t\n;]+))""", extra):
+            path = next(value for value in match.groups() if value is not None)
+            if posixpath.normpath(path).endswith("/ci-macos-test.toml") or path == "ci-macos-test.toml":
+                raise ValueError("unexpected direct macOS profile selection")
     if "save-if: true" in section:
         raise ValueError("PR Rust cache must not be writable")
     # This CI-only LGPL-3.0 action was already pinned in CI before the
@@ -315,6 +348,50 @@ class MainCacheBridgeContractTests(unittest.TestCase):
         bad = self.consumer + "\n  decoy:\n    steps:\n      - run: cargo check --config .cargo/ci-macos-test.toml\n"
         with self.assertRaises(ValueError):
             validate(self.producer, bad)
+
+    def test_literal_hash_and_unapproved_cache_inputs_rejected(self) -> None:
+        for source, other, producer_side in (
+            (self.producer, self.consumer, True),
+            (self.consumer, self.producer, False),
+        ):
+            for replacement in (
+                f"key: {MACOS_PROFILE_KEY}#v2",
+                f"key: {MACOS_PROFILE_KEY}\n          prefix-key: other",
+                f"key: {MACOS_PROFILE_KEY}\n          cache-targets: false",
+            ):
+                with self.subTest(producer=producer_side, replacement=replacement):
+                    bad = source.replace(f"key: {MACOS_PROFILE_KEY}", replacement, 1)
+                    self.assertNotEqual(bad, source)
+                    with self.assertRaises(ValueError):
+                        validate(bad, other) if producer_side else validate(other, bad)
+
+    def test_bare_step_marker_cannot_supply_typst_env(self) -> None:
+        command = f"cargo test --locked --workspace --all-targets --all-features {MACOS_PROFILE_ARGS}"
+        original = f'run: {command}\n        env:\n          ARKST_REQUIRE_TYPST: "1"'
+        for marker in ("      -", "      - # next action"):
+            with self.subTest(marker=marker):
+                replacement = f'run: {command}\n{marker}\n        uses: owner/action@sha\n        env:\n          ARKST_REQUIRE_TYPST: "1"'
+                bad = self.consumer.replace(original, replacement, 1)
+                self.assertNotEqual(bad, self.consumer)
+                with self.assertRaises(ValueError):
+                    validate(self.producer, bad)
+
+    def test_commented_sibling_is_excluded(self) -> None:
+        fixture = "jobs:\n  test:\n    steps:\n      - name: Native\n  sibling: # unrelated\n    steps:\n      - name: Decoy\n"
+        self.assertEqual(job_body(fixture, "test"), "    steps:\n      - name: Native")
+
+    def test_profile_comments_and_diagnostic_references_allowed(self) -> None:
+        original = "      - name: Test default CLI feature boundary\n"
+        annotated = self.consumer.replace(original, f"      # {MACOS_PROFILE_ARGS}\n{original}", 1)
+        annotated += "\n  diagnostic:\n    steps:\n      - run: cat .cargo/ci-macos-test.toml\n"
+        validate(self.producer, annotated)
+
+    def test_normalized_extra_profile_selection_rejected(self) -> None:
+        for flag in ("--config .cargo/./ci-macos-test.toml", '--config="./.cargo/ci-macos-test.toml"'):
+            with self.subTest(flag=flag):
+                bad = self.consumer + f"\n  decoy:\n    steps:\n      - run: cargo check {flag}\n"
+                with self.assertRaises(ValueError):
+                    validate(self.producer, bad)
 
     def test_dependency_only_seed_scope(self) -> None:
         validate_seed_paths(self.producer)
