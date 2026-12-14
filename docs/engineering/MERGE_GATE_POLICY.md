@@ -88,8 +88,40 @@ The `run` classes deliberately include all crates, tools, compatibility tests/co
 
 ## Live ruleset evidence
 
-The repository ruleset is named `Protect main` and targets `refs/heads/main`. Besides the exact sole required context `Merge Gate`, independent admin-level readback must continue to verify deletion and non-fast-forward protection, linear history, squash-only merging, explicit required-check producer binding, current strict-status setting (`false`), creation enforcement, complete review parameters, and no bypass actors. Native non-strict status enforcement does not remove Arkst's exact-final-HEAD and current-composition review obligation; reconcile current base and proof before merge.
+The repository ruleset is named `Protect main` and targets
+`refs/heads/main`. Ordinary PRs use native mergeability, applicable required
+checks and review, and readable live branch/ruleset enforcement. Preserve
+the sole required context `Merge Gate` and its producer binding, deletion
+and non-fast-forward protection, linear history, squash-only merging,
+creation enforcement, review parameters and no bypass actors. Native
+non-strict status enforcement does not remove Arkst's exact-final-HEAD and
+current-composition review obligation.
 
-A public/read-only ruleset response may omit bypass-actor details by GitHub API design. Absence of that field from a read-only CI response is not evidence that bypass actors do not exist; exact merge-gate review must use an authorized readback when validating that property.
+Do not require an administrator inventory or human shell readback solely
+because a PR, commit or workflow file changed. Verify affected
+administrator-only controls at initial adoption, on actual setting or material
+trust-boundary changes (including required contexts, bypass rights,
+privileged events/tokens, untrusted-code access or cache/artifact publication
+authority), concrete relevant drift or incident/recovery evidence, and
+explicit release or external obligations. A source-only change inside an
+existing trusted workflow with unchanged boundaries is not itself a trigger.
+Use authorized targeted read-only access, not the complete inventory.
 
-The recurring hardening drift audit and automatic issue reporter are retired under #850. Existing canonical product, release, security, supply-chain, reference and license checks retain their separate authority. Directly review live settings and tag protection, security reporting, ownership and privileged workflow boundaries on relevant changes and at merge/release preflight. Missing administrative evidence remains unverified under #848; no recurring audit or new credential is required.
+A read-only ruleset response may omit bypass-actor details. Missing fields
+remain UNVERIFIED, never PASS; unrelated unreadable fields do not block
+ordinary merges. Known material relevant drift or missing evidence for a
+triggered required control blocks the affected operation. Explicit malformed
+or nonempty bypass data remains a failure. Keep the existing readable
+ruleset verification; the optional administrative evidence is not a new
+required per-PR check. Never bypass native enforcement.
+
+The recurring hardening drift audit and automatic issue reporter are retired
+under #850. Existing canonical product, release, security, supply-chain,
+reference and license checks retain their separate authority. Preserve
+explicit release main/tag protection and immutable tag/source identity
+verification before actual publication, plus other applicable release
+obligations. Initial-adoption evidence in #848 remains separately owned and
+unverified where missing. No recurring or blanket manual audit, replacement
+checker, new required context or dedicated credential. Out-of-band settings
+drift may not be detected immediately. This adopts
+[EG #59](https://github.com/luceat-lux-vestra/engineering-governance/issues/59).
