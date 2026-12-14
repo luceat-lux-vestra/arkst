@@ -100,7 +100,7 @@ that produce and validate a real `%PDF-` PDF always run in CI without relying
 on the runner image.
 
 The native in-process adapter is covered by
-`crates/arkst-typst-inprocess/tests/backend_integration.rs`. Its focused
+`crates/arkst-typst-inprocess/tests/consolidated/backend_integration.rs`. Its focused
 suite validates generated Arkst Typst, multi-page PDFs, VirtualProject
 images and fonts, repeated loads, missing/traversal failures, in-process
 package-capability denial (including a runtime-generated request), invalid
@@ -109,16 +109,19 @@ tests cover the subprocess default, explicit values, invalid values, and an
 explicit in-process PDF build. The cross-platform parity corpus and its CI
 coverage were completed under issue #201 and remain regression evidence.
 
-The fixture-level semantic oracle completed under #201 remains an independent
-test target:
+The five Typst-heavy in-process integration suites share the `consolidated`
+test target to reduce duplicate linked artifacts. The original cases remain
+separate modules; Cargo still automatically discovers new standalone test
+targets. A failure is reported with the module-qualified test name. The
+fixture-level semantic oracle completed under #201 can still be run alone:
 
 ~~~
 ARKST_REQUIRE_TYPST=1 \
   cargo test --locked -p arkst-typst-inprocess \
-  --test backend_parity --all-features -- --nocapture
+  --test consolidated --all-features -- backend_parity:: --nocapture
 ~~~
 
-The target requires Typst 0.15.1, runs the generated Arkst source through
+The oracle requires Typst 0.15.1, runs the generated Arkst source through
 both native adapters, compares success/document behavior and normalized
 failure semantics, and checks logical diagnostics, source-map availability,
 resource/font policy, project-boundary behavior, and host-path leakage. Static
@@ -127,10 +130,9 @@ subprocess case records best-effort validation while the in-process case
 records hard denial at the Arkst-owned World boundary; this is not a
 package/network isolation parity assertion. Runtime-generated package access
 is tested only against InProcessBackend and is never executed by the
-subprocess parity target. The target does not compare PDF bytes. The CI native
-OS matrix runs it as a named step, in addition to the general workspace test,
-with the Typst requirement enabled so a missing executable cannot produce a
-false green result. See
+subprocess parity oracle. The oracle does not compare PDF bytes. The CI native
+OS matrix runs it through the general workspace test with the Typst requirement
+enabled so a missing executable cannot produce a false green result. See
 [docs/research/typst-parity-201.md](research/typst-parity-201.md) for the
 fixture matrix and intentional divergences.
 

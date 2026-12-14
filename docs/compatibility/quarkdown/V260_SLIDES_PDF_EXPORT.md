@@ -231,7 +231,7 @@ The 10-case real-PDF matrix covers:
 - default-hidden, explicit-false, and explicit-true speaker-note variants
   compiling through the real Typst PDF backend with stable slide geometry.
 
-The dedicated `slides_backend_parity` integration test compares in-process and subprocess Typst PDF page counts and MediaBox geometry across explicit boundaries, centered layout, presentation toggles, visible speaker-note content, representative transition state, `focus`, and explicit page geometry. Production CI runs it against pinned Typst 0.15.1 on Linux, macOS, and Windows.
+The `slides_backend_parity` module of the in-process `consolidated` integration test target compares in-process and subprocess Typst PDF page counts and MediaBox geometry across explicit boundaries, centered layout, presentation toggles, visible speaker-note content, representative transition state, `focus`, and explicit page geometry. Production CI runs it against pinned Typst 0.15.1 on Linux, macOS, and Windows.
 
 ## Production verification record
 
