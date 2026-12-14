@@ -450,9 +450,10 @@ Repository development, CI, and release checks use the floating Rust `stable`
 channel from `rust-toolchain.toml`. Update local rustup with
 `rustup update stable`; CI installs current stable at execution time.
 No numeric MSRV is claimed for this unpublished workspace: Cargo's
-`rust-version` does not accept the `stable` channel name. The required CI job
-`msrv` retains its existing identity but validates current stable compilation,
-not compatibility with a historical compiler. Dependency-resolving Cargo
+`rust-version` does not accept the `stable` channel name. The authoritative `clippy` CI component executes both Clippy and a separate
+current-Stable compiler check on the same runner and target. The former `msrv`
+job is no longer separate; its exact check command is retained and must succeed.
+This is not compatibility with a historical compiler. Dependency-resolving Cargo
 validation uses the checked-in `Cargo.lock` and must run with `--locked`.
 
 The following commands are repository-wide validation examples. Run them when

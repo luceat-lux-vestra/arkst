@@ -219,17 +219,23 @@ internal components of that aggregate.
 | Component | What it runs | Merge authority |
 |-------|-------------|------|
 | fmt | `cargo fmt --all --check` plus deterministic policy/hardening verifiers | Merge Gate component |
-| clippy | `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | Merge Gate component |
+| clippy | `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, then `cargo +stable check --workspace --all-targets --all-features --locked` (floating Stable; no numeric MSRV) | Merge Gate component |
 | test (macos-latest) | `cargo test --locked --workspace --all-targets --all-features`, plus the CLI feature-boundary and Typst backend parity checks | Merge Gate component |
 | test (ubuntu-24.04-arm) | The same workspace, CLI, and parity checks, plus the CLI dependency-tree and public-example smoke checks | Merge Gate component |
 | test (windows-latest) | `cargo test --locked --workspace --all-targets --all-features`, plus the CLI feature-boundary and Typst backend parity checks | Merge Gate component |
 | docs | `cargo doc --locked --workspace --all-features --no-deps` | Merge Gate component |
 | license | `cargo deny check --all-features` through the repository's cargo-deny action | Merge Gate component |
 | compatibility | Markdown/Quarkdown differential campaign for relevant changes, explicit successful no-op otherwise | Merge Gate component |
-| msrv | `cargo +stable check --workspace --all-targets --all-features --locked` (floating Stable contract; no numeric MSRV) | Merge Gate component |
 | wasm | `cargo check --locked -p arkst-core -p arkst-typst --target wasm32-unknown-unknown --all-features` | Merge Gate component |
 | dependency-review | Diff-scoped GitHub dependency admission for newly introduced vulnerable dependencies and Actions references | Merge Gate component |
 | Merge Gate | Fail-closed `needs` aggregation; every component result must be exactly `success` | Sole live required context |
+
+Clippy and the floating Stable compiler check run as separate required steps of
+one `clippy` component, sharing a Cargo target and the existing Clippy cache.
+The [paired reuse experiment](https://github.com/luceat-lux-vestra/arkst/actions/runs/49282625462)
+measured the check after Clippy at 9.29 s versus 47.59 s in a clean target, with
+identical 612 compiler units in both paths. This is not a measured Merge Gate
+speedup; both commands and their existing scope conditions remain required.
 
 The WASM build check ensures core + lowering crates remain compatible with
 browser deployment targets. It only checks that compilation passes — no WASM
@@ -237,7 +243,7 @@ test runner is required. If the check is slow, it may use `--target-dir`
 caching.
 
 For a trusted-base-proven documentation-only pull request, the authoritative
-`fmt`, `clippy`, native test matrix, `docs`, `license`, `wasm`, `msrv`,
+`fmt`, `clippy`, native test matrix, `docs`, `license`, `wasm`,
 and `dependency-review` components still materialize but skip their heavy
 product/toolchain work. `Merge Gate` still waits for and aggregates them. The documentation spelling workflow remains applicable,
 and `compatibility` independently decides whether compatibility evidence is
