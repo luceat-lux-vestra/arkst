@@ -1,0 +1,99 @@
+name: Research - bundled LLD preflight (857)
+on:
+  push:
+    branches: ['exp/857-bundled-lld-preflight']
+    paths: ['.github/workflows/research-857-bundled-lld.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - name: Probe existing stable Mach-O linker without package installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup run stable rustc -vV
+          /usr/bin/cc --version
+          /usr/bin/xcodebuild -version
+          uname -m
+          host="$(rustup run stable rustc -vV | sed -n 's/^host: //p')"
+          sysroot="$(rustup run stable rustc --print sysroot)"
+          lld="$sysroot/lib/rustlib/$host/bin/rust-lld"
+          test -x "$lld"
+          shasum -a 256 "$lld"
+          rustup run stable "$lld" -flavor darwin --version
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          cat > probe.rs <<'RS'
+          #[test]
+          fn normal() { assert_eq!(2 + 2, 4); }
+          #[test]
+          #[should_panic(expected = "preflight panic")]
+          fn unwinding() { panic!("preflight panic"); }
+          RS
+          rustup run stable rustc --test -C debuginfo=1 probe.rs -o baseline
+          ./baseline
+          export PROBE_LLD="$lld"
+          cat > lld-driver <<'SH'
+          #!/bin/bash
+          exec "$PROBE_LLD" -flavor darwin "$@"
+          SH
+          chmod +x lld-driver
+          rustup run stable rustc --test -C debuginfo=1 \
+            -C "link-arg=--ld-path=$work/lld-driver" \
+            -C link-arg=-Wl,-v probe.rs -o candidate
+          ./candidate
+          codesign --verify candidate
+          ls -l baseline candidate
+          echo "PRECHECK=PASS; no Arkst compatibility or performance claim"
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Probe existing stable MSVC-flavor LLD without package installation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Assert-Native { if ($LASTEXITCODE -ne 0) { throw "Native command failed: $LASTEXITCODE" } }
+          $version = rustup run stable rustc -vV
+          Assert-Native
+          $version | Write-Output
+          $target = ($version | Where-Object { $_ -match '^host: ' }) -replace '^host: ', ''
+          if ($target -notmatch 'windows-msvc$') { throw "Unexpected Rust host $target" }
+          $sysroot = rustup run stable rustc --print sysroot
+          Assert-Native
+          $lld = Join-Path $sysroot "lib/rustlib/$target/bin/rust-lld.exe"
+          if (-not (Test-Path -LiteralPath $lld -PathType Leaf)) { throw "Bundled rust-lld unavailable" }
+          Get-FileHash -Algorithm SHA256 -LiteralPath $lld
+          rustup run stable $lld -flavor link /version
+          Assert-Native
+          $work = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Path $work | Out-Null
+          Push-Location $work
+          try {
+            @'
+          #[test]
+          fn normal() { assert_eq!(2 + 2, 4); }
+          #[test]
+          #[should_panic(expected = "preflight panic")]
+          fn unwinding() { panic!("preflight panic"); }
+          '@ | Set-Content -Encoding utf8 probe.rs
+            rustup run stable rustc --test -C debuginfo=1 probe.rs -o baseline.exe
+            Assert-Native
+            & .\baseline.exe
+            Assert-Native
+            rustup run stable rustc --test -C debuginfo=1 -C "linker=$lld" -C linker-flavor=lld-link probe.rs -o candidate.exe
+            Assert-Native
+            & .\candidate.exe
+            Assert-Native
+            Get-Item baseline.exe,candidate.exe,baseline.pdb,candidate.pdb | Select-Object Name,Length
+            Write-Output "PRECHECK=PASS; PDB presence only; no Arkst compatibility or performance claim"
+          } finally {
+            Pop-Location
+            Remove-Item -LiteralPath $work -Recurse -Force
+          }
