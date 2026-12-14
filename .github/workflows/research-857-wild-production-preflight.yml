@@ -1,0 +1,155 @@
+name: Research - Wild production driver and cache preflight (857)
+on:
+  push:
+    branches: ['exp/857-wild-production-preflight']
+    paths: ['.github/workflows/research-857-wild-production-preflight.yml']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUSTFLAGS: "-D warnings"
+  RUSTUP_TOOLCHAIN: stable
+  SCCACHE_CACHE_SIZE: 1G
+jobs:
+  preflight:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: dcee93843318576cd163a733d29a26da07591e64
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: stable
+      - uses: typst-community/setup-typst@fbac17edf51dfb2f55acc53e0519c58fc4c9f597
+        with:
+          typst-version: 0.15.1
+      - name: Verify native identity and install verified tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD)" = dcee93843318576cd163a733d29a26da07591e64
+          rustc -vV
+          cargo -V
+          typst --version
+          clang --version
+          cat /etc/os-release
+          dir="$RUNNER_TEMP/857-tools"
+          mkdir -p "$dir"
+          fetch() {
+            local name="$1" url="$2" digest="$3"
+            local begin="$(date +%s%N)"
+            curl --fail --location --retry 2 --output "$dir/$name.tar.gz" "$url"
+            echo "$digest  $dir/$name.tar.gz" | sha256sum --check --strict
+            mkdir "$dir/$name"
+            tar -xzf "$dir/$name.tar.gz" -C "$dir/$name"
+            echo "SETUP_$name=$((($(date +%s%N)-begin)/1000000))ms"
+          }
+          fetch mold https://github.com/rui314/mold/releases/download/v3.0.0/mold-3.0.0-aarch64-linux.tar.gz 52c759d3689babaea4c42af2f31062a74ab83e17ffb5a8090232534c67b70577
+          fetch wild https://github.com/wild-linker/wild/releases/download/0.11.0/wild-linker-0.11.0-aarch64-unknown-linux-gnu.tar.gz d8c77589f3024230bab58a7792abd4a3871cf097b2342004e1204850f1406071
+          fetch sccache https://github.com/mozilla/sccache/releases/download/v0.18.0/sccache-v0.18.0-aarch64-unknown-linux-musl.tar.gz 2b3284d5da3b46a47dc4229e75bb7b88ac4aa99c8d754fb7d2f84997e5a4354a
+          /usr/bin/cc --version
+          test "$RUNNER_ARCH" = ARM64
+          mapfile -t mold_bins < <(find "$dir/mold" -type f -name mold -perm -u+x)
+          mapfile -t wild_bins < <(find "$dir/wild" -type f -name wild -perm -u+x)
+          test "${#mold_bins[@]}" = 1
+          test "${#wild_bins[@]}" = 1
+          test "$("${mold_bins[0]}" --version | awk '{print $1, $2}')" = "mold 3.0.0"
+          "${wild_bins[0]}" --version | grep -E "0\.11\.0"
+          mold_bin_dir="$(dirname "${mold_bins[0]}")"
+          wild_bin_dir="$dir/wild-cc-bin"
+          mkdir "$wild_bin_dir"
+          ln -s "${wild_bins[0]}" "$wild_bin_dir/ld"
+          mold_wrapper="$RUNNER_TEMP/arkst-mold-linker"
+          wild_wrapper="$RUNNER_TEMP/arkst-wild-linker"
+          printf '#!/usr/bin/env bash\nexec /usr/bin/cc -B"%s/" -fuse-ld=mold "$@"\n' "$mold_bin_dir" > "$mold_wrapper"
+          printf '#!/usr/bin/env bash\nexec /usr/bin/cc -B"%s/" "$@"\n' "$wild_bin_dir" > "$wild_wrapper"
+          chmod +x "$mold_wrapper" "$wild_wrapper"
+          cat > "$dir/probe.rs" <<'RS'
+          #[test]
+          fn normal() { assert_eq!(2 + 2, 4); }
+          #[test]
+          #[should_panic(expected = "linker probe")]
+          fn panic_contract() { panic!("linker probe"); }
+          RS
+          for variant in mold wild; do
+            wrapper="$RUNNER_TEMP/arkst-$variant-linker"
+            rustc --test -D warnings -C debuginfo=2 -C linker="$wrapper" "$dir/probe.rs" -o "$dir/$variant-probe"
+            readelf -p .comment "$dir/$variant-probe" | tee "$dir/$variant-comment"
+            grep -iq "$variant" "$dir/$variant-comment"
+            "$dir/$variant-probe"
+          done
+          mapfile -t bins < <(find "$dir/sccache" -type f -name sccache -perm -u+x)
+          test "${#bins[@]}" = 1
+          test "$("${bins[0]}" --version)" = "sccache 0.18.0"
+          dirname "${bins[0]}" >> "$GITHUB_PATH"
+      - name: Resolve current production mold cache family
+        id: baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          lock="$(sha256sum Cargo.lock | awk '{print $1}')"
+          config="$(sha256sum .cargo/config.toml | awk '{print $1}')"
+          env_hash="$(
+            {
+              rustc -Vv
+              printf 'runner_os=%s\n' "$RUNNER_OS"
+              printf 'runner_arch=%s\n' "$RUNNER_ARCH"
+              printf 'runner_release_sha256=%s\n' "$(sha256sum /etc/os-release | awk '{print $1}')"
+              printf 'rustflags=%s\n' "$RUSTFLAGS"
+              printf 'cargo_incremental=%s\n' "$CARGO_INCREMENTAL"
+              printf 'cargo_term_color=%s\n' "$CARGO_TERM_COLOR"
+              printf 'sccache_version=0.18.0\n'
+              printf 'linker=mold-3.0.0\n'
+              printf 'cargo_config_sha256=%s\n' "$config"
+            } | sha256sum | awk '{print $1}'
+          )"
+          family="arkst-final-sccache-v1-linux-arm64-$env_hash"
+          prefix="$family-$lock-"
+          echo "key=${prefix}dcee93843318576cd163a733d29a26da07591e64" >> "$GITHUB_OUTPUT"
+          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+          echo "family=$family-" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: restore
+        with:
+          path: ${{ runner.temp }}/arkst-final-sccache
+          key: ${{ steps.baseline.outputs.key }}
+          restore-keys: |
+            ${{ steps.baseline.outputs.prefix }}
+            ${{ steps.baseline.outputs.family }}
+      - name: Inspect restored production cache and native baseline
+        shell: bash
+        env:
+          MATCHED_KEY: ${{ steps.restore.outputs.cache-matched-key }}
+          REQUESTED_KEY: ${{ steps.baseline.outputs.key }}
+          CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          printf "REQUESTED=%s\nMATCHED=%s\nEXACT=%s\n" "$REQUESTED_KEY" "$MATCHED_KEY" "$CACHE_HIT"
+          if [[ -z "$MATCHED_KEY" ]]; then
+            echo "CACHE_PREFLIGHT=MISS; no production-cache comparison"
+            exit 0
+          fi
+          test -d "$RUNNER_TEMP/arkst-final-sccache"
+          du -sb "$RUNNER_TEMP/arkst-final-sccache"
+          export SCCACHE_DIR="$RUNNER_TEMP/arkst-final-sccache"
+          export SCCACHE_LOCAL_RW_MODE=READ_ONLY RUSTC_WRAPPER=sccache
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="$RUNNER_TEMP/arkst-mold-linker"
+          trap 'sccache --stop-server >/dev/null 2>&1 || true' EXIT
+          sccache --zero-stats
+          cargo test --locked -p arkst-cli --no-default-features
+          sccache --show-stats --stats-format=json | tee "$RUNNER_TEMP/preflight-stats.json"
+          python3 - "$RUNNER_TEMP/preflight-stats.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          s = json.loads(Path(sys.argv[1]).read_text())["stats"]
+          hits = s.get('cache_hits', {}).get('counts', {}).get('Rust', 0)
+          misses = s.get('cache_misses', {}).get('counts', {}).get('Rust', 0)
+          assert s.get('cache_read_errors', 0) == 0 and s.get('cache_writes', 0) == 0, s
+          print(f'BASELINE_RUST_HITS={hits} MISSES={misses}')
+          print('CACHE_PREFLIGHT=' + ('REUSE_OBSERVED' if hits else 'NO_RUST_HITS'))
+          PY
+          test -z "$(git status --porcelain)"
