@@ -1,0 +1,171 @@
+name: Research - macOS paired LLD warm crossover (857)
+on:
+  push:
+    branches: ['exp/857-macos-lld-warm-ab']
+    paths: ['.github/workflows/research-857-macos-lld-paired.yml']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+  RUSTUP_TOOLCHAIN: stable
+jobs:
+  paired:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {replicate: 1, first: apple, second: bundled-lld}
+          - {replicate: 2, first: bundled-lld, second: apple}
+          - {replicate: 3, first: apple, second: bundled-lld}
+          - {replicate: 4, first: bundled-lld, second: apple}
+    name: paired ${{ matrix.replicate }} (${{ matrix.first }} first)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: dcee93843318576cd163a733d29a26da07591e64
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: stable
+      - name: Verify exact source and toolchain, configure bundled linker
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "dcee93843318576cd163a733d29a26da07591e64"
+          test "$(uname -m)" = arm64
+          rustc -vV | tee "$RUNNER_TEMP/rust-id"
+          grep -Fx 'commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf' "$RUNNER_TEMP/rust-id"
+          /usr/bin/ld -version_details
+          /usr/bin/cc --version
+          /usr/bin/xcodebuild -version
+          sysroot="$(rustc --print sysroot)"
+          lld="$sysroot/lib/rustlib/aarch64-apple-darwin/bin/rust-lld"
+          test -x "$lld"
+          echo "46bde9e42657f742f3d7fae9f261057ad0bfd2b3055ba37ae02089a80c2200fc  $lld" | shasum -a 256 -c
+          rustup run stable "$lld" -flavor darwin --version
+          mkdir -p "$RUNNER_TEMP/arkst-857"
+          printf '#!/bin/bash\nexec "%s" -flavor darwin "$@"\n' "$lld" > "$RUNNER_TEMP/arkst-857/ld"
+          printf '#!/bin/bash\nexec /usr/bin/cc --ld-path="%s" "$@"\n' "$RUNNER_TEMP/arkst-857/ld" > "$RUNNER_TEMP/arkst-857/cc"
+          chmod +x "$RUNNER_TEMP/arkst-857/ld" "$RUNNER_TEMP/arkst-857/cc"
+          printf 'int main(void) { return 0; }\n' > "$RUNNER_TEMP/arkst-857/probe.c"
+          "$RUNNER_TEMP/arkst-857/cc" "$RUNNER_TEMP/arkst-857/probe.c" -Wl,-v -o "$RUNNER_TEMP/arkst-857/probe" 2>&1 | tee "$RUNNER_TEMP/arkst-857/probe.log"
+          grep -E 'LLD [0-9]' "$RUNNER_TEMP/arkst-857/probe.log"
+          "$RUNNER_TEMP/arkst-857/probe"
+      - uses: typst-community/setup-typst@fbac17edf51dfb2f55acc53e0519c58fc4c9f597
+        with:
+          typst-version: 0.15.1
+      - name: Reset target for treatment first
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "dcee93843318576cd163a733d29a26da07591e64"
+          test -z "$(git status --porcelain)"
+          rm -rf target
+          test ! -e target
+          echo "RESTORE_START=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Restore Apple cache first
+        if: matrix.first == 'apple'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        id: apple_first
+        with:
+          prefix-key: research-857-49236049903-1
+          shared-key: apple
+          save-if: false
+      - name: Restore LLD cache first
+        if: matrix.first == 'bundled-lld'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        id: lld_first
+        env:
+          CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER: ${{ runner.temp }}/arkst-857/cc
+        with:
+          prefix-key: research-857-49236049903-1
+          shared-key: bundled-lld
+          save-if: false
+      - name: Execute treatment first
+        shell: bash
+        env:
+          VARIANT: ${{ matrix.first }}
+          APPLE_HIT: ${{ steps.apple_first.outputs.cache-hit }}
+          LLD_HIT: ${{ steps.lld_first.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          echo "ARM_START=$VARIANT"
+          if [[ "$VARIANT" == bundled-lld ]]; then
+            test "$LLD_HIT" = true
+            export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$RUNNER_TEMP/arkst-857/cc"
+          else
+            test "$APPLE_HIT" = true
+            unset CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER
+          fi
+          test "${CARGO_INCREMENTAL:-}" = 0
+          echo "RESTORE_SECONDS=$(($(date +%s)-RESTORE_START))"
+          du -sk target
+          start=$(date +%s)
+          cargo test --locked -p arkst-cli --no-default-features
+          echo "CLI_SECONDS=$(($(date +%s)-start))"
+          start=$(date +%s)
+          ARKST_REQUIRE_TYPST=1 cargo test --locked --workspace --all-targets --all-features
+          echo "WORKSPACE_SECONDS=$(($(date +%s)-start))"
+          echo "RESTORE_THROUGH_WORKSPACE_SECONDS=$(($(date +%s)-RESTORE_START))"
+          du -sk target
+          test -z "$(git status --porcelain)"
+          echo "ARM_END=$VARIANT"
+      - name: Reset target for treatment second
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "dcee93843318576cd163a733d29a26da07591e64"
+          test -z "$(git status --porcelain)"
+          rm -rf target
+          test ! -e target
+          echo "RESTORE_START=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Restore Apple cache second
+        if: matrix.second == 'apple'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        id: apple_second
+        with:
+          prefix-key: research-857-49236049903-1
+          shared-key: apple
+          save-if: false
+      - name: Restore LLD cache second
+        if: matrix.second == 'bundled-lld'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        id: lld_second
+        env:
+          CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER: ${{ runner.temp }}/arkst-857/cc
+        with:
+          prefix-key: research-857-49236049903-1
+          shared-key: bundled-lld
+          save-if: false
+      - name: Execute treatment second
+        shell: bash
+        env:
+          VARIANT: ${{ matrix.second }}
+          APPLE_HIT: ${{ steps.apple_second.outputs.cache-hit }}
+          LLD_HIT: ${{ steps.lld_second.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          echo "ARM_START=$VARIANT"
+          if [[ "$VARIANT" == bundled-lld ]]; then
+            test "$LLD_HIT" = true
+            export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$RUNNER_TEMP/arkst-857/cc"
+          else
+            test "$APPLE_HIT" = true
+            unset CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER
+          fi
+          test "${CARGO_INCREMENTAL:-}" = 0
+          echo "RESTORE_SECONDS=$(($(date +%s)-RESTORE_START))"
+          du -sk target
+          start=$(date +%s)
+          cargo test --locked -p arkst-cli --no-default-features
+          echo "CLI_SECONDS=$(($(date +%s)-start))"
+          start=$(date +%s)
+          ARKST_REQUIRE_TYPST=1 cargo test --locked --workspace --all-targets --all-features
+          echo "WORKSPACE_SECONDS=$(($(date +%s)-start))"
+          echo "RESTORE_THROUGH_WORKSPACE_SECONDS=$(($(date +%s)-RESTORE_START))"
+          du -sk target
+          test -z "$(git status --porcelain)"
+          echo "ARM_END=$VARIANT"
