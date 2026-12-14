@@ -1,0 +1,328 @@
+name: Research - dependency-only debug info footprint (857)
+on:
+  push:
+    branches: ['exp/857-dependency-debug-ab']
+    paths: ['.github/workflows/research-857-dependency-debug.yml']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+  RUSTUP_TOOLCHAIN: stable
+jobs:
+  prime:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [full, dep-debug0]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: dcee93843318576cd163a733d29a26da07591e64
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: stable
+      - name: Verify source and prepare dependency-only profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "dcee93843318576cd163a733d29a26da07591e64"
+          test -z "$(git status --porcelain)"
+          test "$(uname -m)" = arm64
+          rustc -vV | tee "$RUNNER_TEMP/857-rust-id"
+          grep -Fx 'commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf' "$RUNNER_TEMP/857-rust-id"
+          cargo -V
+          /usr/bin/ld -version_details
+          /usr/bin/xcodebuild -version
+          printf '[profile.test.package."*"]\ndebug = 0\n' > "$RUNNER_TEMP/857-dependency-debug.toml"
+          cargo metadata --format-version 1 --no-deps --locked > "$RUNNER_TEMP/857-workspace.json"
+      - uses: typst-community/setup-typst@fbac17edf51dfb2f55acc53e0519c58fc4c9f597
+        with:
+          typst-version: 0.15.1
+      - name: Start cache measurement
+        run: echo "RESTORE_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        id: cache
+        with:
+          prefix-key: research-857-debug-${{ github.run_id }}-${{ github.run_attempt }}
+          shared-key: ${{ matrix.variant }}
+          save-if: true
+      - name: Full test and footprint prime
+        shell: bash
+        env:
+          VARIANT: ${{ matrix.variant }}
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          test "$CACHE_HIT" != true
+          test "${CARGO_INCREMENTAL:-}" = 0
+          echo "ARM_START=$VARIANT"
+          echo "RESTORE_SECONDS=$(($(date +%s)-RESTORE_START))"
+          cfg=()
+          if [[ "$VARIANT" == dep-debug0 ]]; then cfg=(--config "$RUNNER_TEMP/857-dependency-debug.toml"); fi
+          start=$(date +%s)
+          cargo test "${cfg[@]}" --locked -p arkst-cli --no-default-features 2>&1 | tee "$RUNNER_TEMP/857-$VARIANT-cli.log"
+          echo "CLI_SECONDS=$(($(date +%s)-start))"
+          start=$(date +%s)
+          ARKST_REQUIRE_TYPST=1 cargo test "${cfg[@]}" --locked --workspace --all-targets --all-features --message-format=json-render-diagnostics 2>&1 | tee "$RUNNER_TEMP/857-$VARIANT-workspace.log"
+          echo "WORKSPACE_SECONDS=$(($(date +%s)-start))"
+          echo "RESTORE_THROUGH_WORKSPACE_SECONDS=$(($(date +%s)-RESTORE_START))"
+          du -sk target
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          variant = os.environ["VARIANT"]
+          members = set(json.loads((root / "857-workspace.json").read_text())["workspace_members"])
+          executables = set()
+          own = []
+          typst = []
+          for line in (root / f"857-{variant}-workspace.log").read_text().splitlines():
+              if not line.startswith("{"):
+                  continue
+              try:
+                  x = json.loads(line)
+              except json.JSONDecodeError:
+                  continue
+              if x.get("reason") != "compiler-artifact":
+                  continue
+              if x.get("executable"):
+                  p = Path(x["executable"])
+                  assert p.is_file()
+                  executables.add(p)
+              if x["package_id"] in members and x["target"]["kind"] == ["test"]:
+                  own.append(x["profile"]["debuginfo"])
+              if x["target"]["name"] == "typst_library" and x["package_id"] not in members and x["target"]["kind"] == ["lib"]:
+                  typst.append(x["profile"]["debuginfo"])
+          assert own and all(v == 2 for v in own), own
+          assert typst and all(v in (0, None) if variant == "dep-debug0" else v == 2 for v in typst), typst
+          print(f"PROFILE_PROOF own_test_debug={sorted(set(own))} typst_library_debug={typst}")
+          print("EXE_COUNT=" + str(len(executables)))
+          print("EXE_BYTES=" + str(sum(p.stat().st_size for p in executables)))
+          print("TARGET_LOGICAL_PATH_BYTES=" + str(sum(p.stat().st_size for p in Path("target").rglob("*") if p.is_file() and not p.is_symlink())))
+          PY
+          test -z "$(git status --porcelain)"
+          echo "ARM_END=$VARIANT"
+  paired:
+    needs: prime
+    runs-on: macos-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {replicate: 1, first: full, second: dep-debug0}
+          - {replicate: 2, first: dep-debug0, second: full}
+    name: paired ${{ matrix.replicate }} (${{ matrix.first }} first)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: dcee93843318576cd163a733d29a26da07591e64
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: stable
+      - name: Verify source and prepare dependency-only profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "dcee93843318576cd163a733d29a26da07591e64"
+          test -z "$(git status --porcelain)"
+          test "$(uname -m)" = arm64
+          rustc -vV | tee "$RUNNER_TEMP/857-rust-id"
+          grep -Fx 'commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf' "$RUNNER_TEMP/857-rust-id"
+          cargo -V
+          /usr/bin/ld -version_details
+          /usr/bin/xcodebuild -version
+          printf '[profile.test.package."*"]\ndebug = 0\n' > "$RUNNER_TEMP/857-dependency-debug.toml"
+          cargo metadata --format-version 1 --no-deps --locked > "$RUNNER_TEMP/857-workspace.json"
+      - uses: typst-community/setup-typst@fbac17edf51dfb2f55acc53e0519c58fc4c9f597
+        with:
+          typst-version: 0.15.1
+      - name: Reset target first
+        run: |
+          set -euo pipefail
+          rm -rf target
+          echo "RESTORE_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        id: first_cache
+        with:
+          prefix-key: research-857-debug-${{ github.run_id }}-${{ github.run_attempt }}
+          shared-key: ${{ matrix.first }}
+          save-if: false
+      - name: Full test and footprint first
+        shell: bash
+        env:
+          VARIANT: ${{ matrix.first }}
+          CACHE_HIT: ${{ steps.first_cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          test "$CACHE_HIT" = true
+          test "${CARGO_INCREMENTAL:-}" = 0
+          echo "ARM_START=$VARIANT"
+          echo "RESTORE_SECONDS=$(($(date +%s)-RESTORE_START))"
+          cfg=()
+          if [[ "$VARIANT" == dep-debug0 ]]; then cfg=(--config "$RUNNER_TEMP/857-dependency-debug.toml"); fi
+          start=$(date +%s)
+          cargo test "${cfg[@]}" --locked -p arkst-cli --no-default-features 2>&1 | tee "$RUNNER_TEMP/857-$VARIANT-cli.log"
+          echo "CLI_SECONDS=$(($(date +%s)-start))"
+          start=$(date +%s)
+          ARKST_REQUIRE_TYPST=1 cargo test "${cfg[@]}" --locked --workspace --all-targets --all-features --message-format=json-render-diagnostics 2>&1 | tee "$RUNNER_TEMP/857-$VARIANT-workspace.log"
+          echo "WORKSPACE_SECONDS=$(($(date +%s)-start))"
+          echo "RESTORE_THROUGH_WORKSPACE_SECONDS=$(($(date +%s)-RESTORE_START))"
+          du -sk target
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          variant = os.environ["VARIANT"]
+          members = set(json.loads((root / "857-workspace.json").read_text())["workspace_members"])
+          executables = set()
+          own = []
+          typst = []
+          for line in (root / f"857-{variant}-workspace.log").read_text().splitlines():
+              if not line.startswith("{"):
+                  continue
+              try:
+                  x = json.loads(line)
+              except json.JSONDecodeError:
+                  continue
+              if x.get("reason") != "compiler-artifact":
+                  continue
+              if x.get("executable"):
+                  p = Path(x["executable"])
+                  assert p.is_file()
+                  executables.add(p)
+              if x["package_id"] in members and x["target"]["kind"] == ["test"]:
+                  own.append(x["profile"]["debuginfo"])
+              if x["target"]["name"] == "typst_library" and x["package_id"] not in members and x["target"]["kind"] == ["lib"]:
+                  typst.append(x["profile"]["debuginfo"])
+          assert own and all(v == 2 for v in own), own
+          assert typst and all(v in (0, None) if variant == "dep-debug0" else v == 2 for v in typst), typst
+          print(f"PROFILE_PROOF own_test_debug={sorted(set(own))} typst_library_debug={typst}")
+          print("EXE_COUNT=" + str(len(executables)))
+          print("EXE_BYTES=" + str(sum(p.stat().st_size for p in executables)))
+          print("TARGET_LOGICAL_PATH_BYTES=" + str(sum(p.stat().st_size for p in Path("target").rglob("*") if p.is_file() and not p.is_symlink())))
+          PY
+          test -z "$(git status --porcelain)"
+          echo "ARM_END=$VARIANT"
+      - name: Reset target second
+        run: |
+          set -euo pipefail
+          rm -rf target
+          echo "RESTORE_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        id: second_cache
+        with:
+          prefix-key: research-857-debug-${{ github.run_id }}-${{ github.run_attempt }}
+          shared-key: ${{ matrix.second }}
+          save-if: false
+      - name: Full test and footprint second
+        shell: bash
+        env:
+          VARIANT: ${{ matrix.second }}
+          CACHE_HIT: ${{ steps.second_cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          test "$CACHE_HIT" = true
+          test "${CARGO_INCREMENTAL:-}" = 0
+          echo "ARM_START=$VARIANT"
+          echo "RESTORE_SECONDS=$(($(date +%s)-RESTORE_START))"
+          cfg=()
+          if [[ "$VARIANT" == dep-debug0 ]]; then cfg=(--config "$RUNNER_TEMP/857-dependency-debug.toml"); fi
+          start=$(date +%s)
+          cargo test "${cfg[@]}" --locked -p arkst-cli --no-default-features 2>&1 | tee "$RUNNER_TEMP/857-$VARIANT-cli.log"
+          echo "CLI_SECONDS=$(($(date +%s)-start))"
+          start=$(date +%s)
+          ARKST_REQUIRE_TYPST=1 cargo test "${cfg[@]}" --locked --workspace --all-targets --all-features --message-format=json-render-diagnostics 2>&1 | tee "$RUNNER_TEMP/857-$VARIANT-workspace.log"
+          echo "WORKSPACE_SECONDS=$(($(date +%s)-start))"
+          echo "RESTORE_THROUGH_WORKSPACE_SECONDS=$(($(date +%s)-RESTORE_START))"
+          du -sk target
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          variant = os.environ["VARIANT"]
+          members = set(json.loads((root / "857-workspace.json").read_text())["workspace_members"])
+          executables = set()
+          own = []
+          typst = []
+          for line in (root / f"857-{variant}-workspace.log").read_text().splitlines():
+              if not line.startswith("{"):
+                  continue
+              try:
+                  x = json.loads(line)
+              except json.JSONDecodeError:
+                  continue
+              if x.get("reason") != "compiler-artifact":
+                  continue
+              if x.get("executable"):
+                  p = Path(x["executable"])
+                  assert p.is_file()
+                  executables.add(p)
+              if x["package_id"] in members and x["target"]["kind"] == ["test"]:
+                  own.append(x["profile"]["debuginfo"])
+              if x["target"]["name"] == "typst_library" and x["package_id"] not in members and x["target"]["kind"] == ["lib"]:
+                  typst.append(x["profile"]["debuginfo"])
+          assert own and all(v == 2 for v in own), own
+          assert typst and all(v in (0, None) if variant == "dep-debug0" else v == 2 for v in typst), typst
+          print(f"PROFILE_PROOF own_test_debug={sorted(set(own))} typst_library_debug={typst}")
+          print("EXE_COUNT=" + str(len(executables)))
+          print("EXE_BYTES=" + str(sum(p.stat().st_size for p in executables)))
+          print("TARGET_LOGICAL_PATH_BYTES=" + str(sum(p.stat().st_size for p in Path("target").rglob("*") if p.is_file() and not p.is_symlink())))
+          PY
+          test -z "$(git status --porcelain)"
+          echo "ARM_END=$VARIANT"
+      - name: Compare named results across profiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re
+          from collections import Counter
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          def load(variant, phase):
+              t = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", (root / f"857-{variant}-{phase}.log").read_text())
+              groups = [tuple(map(int,g)) for g in re.findall(r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out", t)]
+              names = Counter(re.findall(r"^test (.+?) \.\.\. (ok|ignored|FAILED)(?:\s.*)?$", t, re.M))
+              assert groups and all(g[1] == 0 for g in groups)
+              assert sum(names.values()) == sum(g[0]+g[2] for g in groups)
+              return names, Counter(groups)
+          for phase in ("cli", "workspace"):
+              a, b = load("full", phase), load("dep-debug0", phase)
+              assert a == b, phase
+              print(f"PARITY_PASS phase={phase} total={sum(a[0].values())}")
+          PY
+      - name: Workspace backtrace smoke on reduced dependency profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          probe=crates/arkst-typst-inprocess/tests/eg857_debug_probe.rs
+          test ! -e "$probe"
+          trap 'rm -f "$probe"' EXIT
+          cat > "$probe" <<'RS'
+          #[inline(never)]
+          fn eg857_workspace_sentinel() {
+              panic!("eg857 diagnostic sentinel");
+          }
+
+          #[test]
+          fn eg857_expected_failure() {
+              eg857_workspace_sentinel();
+          }
+          RS
+          set +e
+          RUST_BACKTRACE=1 cargo test --config "$RUNNER_TEMP/857-dependency-debug.toml" --locked -p arkst-typst-inprocess --test eg857_debug_probe -- --nocapture > "$RUNNER_TEMP/857-backtrace.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/857-backtrace.log"
+          test "$rc" = 101
+          grep -F 'eg857 diagnostic sentinel' "$RUNNER_TEMP/857-backtrace.log"
+          grep -F 'eg857_debug_probe::eg857_workspace_sentinel' "$RUNNER_TEMP/857-backtrace.log"
+          grep -E 'eg857_debug_probe\.rs:[0-9]+' "$RUNNER_TEMP/857-backtrace.log"
+          grep -F '1 failed' "$RUNNER_TEMP/857-backtrace.log"
+          echo "WORKSPACE_BACKTRACE_SMOKE=PASS"
