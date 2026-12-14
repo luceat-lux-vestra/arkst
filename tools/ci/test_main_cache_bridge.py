@@ -229,9 +229,16 @@ def validate(producer: str, consumer: str) -> None:
             (workspace_step, "cargo test --locked --workspace --all-targets --all-features"),
         ):
             step = step_body(job, name)
-            actual = re.findall(r"(?m)^        run: (.*?)$", step)
-            if actual != [f"{command} {MACOS_PROFILE_ARGS}"]:
+            lines = [strip_yaml_comment(line) for line in step.splitlines()]
+            run_lines = [i for i, line in enumerate(lines) if re.match(r"""^        (?:run|'run'|"run"):""", line)]
+            expected = f"        run: {command} {MACOS_PROFILE_ARGS}"
+            if len(run_lines) != 1 or lines[run_lines[0]] != expected:
                 raise ValueError(f"macOS test profile missing from {name}")
+            # Plain YAML scalars can fold subsequent indented lines into the
+            # command. This restricted contract permits only a single line.
+            following = next((line for line in lines[run_lines[0] + 1:] if line.strip()), "")
+            if following.startswith("         "):
+                raise ValueError(f"multiline native run scalar in {name}")
         if scalar_fields(step_body(job, workspace_step), "env").get("ARKST_REQUIRE_TYPST") != "1":
             raise ValueError("Typst required workspace must set ARKST_REQUIRE_TYPST=1")
     for workflow in (producer, consumer):
@@ -302,6 +309,22 @@ class MainCacheBridgeContractTests(unittest.TestCase):
                     seed, pr = (bad, self.consumer) if side == "producer" else (self.producer, bad)
                     with self.assertRaises(ValueError):
                         validate(seed, pr)
+
+    def test_profile_command_continuation_rejected(self) -> None:
+        for side in ("producer", "consumer"):
+            for command in (
+                "cargo test --locked -p arkst-cli --no-default-features",
+                "cargo test --locked --workspace --all-targets --all-features",
+            ):
+                for continuation in ("\n          -- --list", "\n          # comment\n          -- --list"):
+                    with self.subTest(side=side, command=command, continuation=continuation):
+                        source = self.producer if side == "producer" else self.consumer
+                        configured = f"run: {command} {MACOS_PROFILE_ARGS}"
+                        self.assertEqual(source.count(configured), 1)
+                        bad = source.replace(configured, configured + continuation, 1)
+                        seed, pr = (bad, self.consumer) if side == "producer" else (self.producer, bad)
+                        with self.assertRaises(ValueError):
+                            validate(seed, pr)
 
     def test_profile_command_in_later_job_cannot_satisfy_native_step(self) -> None:
         command = "cargo test --locked --workspace --all-targets --all-features"
