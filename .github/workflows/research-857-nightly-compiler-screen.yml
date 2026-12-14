@@ -1,0 +1,125 @@
+name: Research - nightly compiler frontend and Cranelift screening (857)
+on:
+  push:
+    branches: ['exp/857-nightly-compiler-screen']
+    paths: ['.github/workflows/research-857-nightly-compiler-screen.yml']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  RUSTFLAGS: "-D warnings"
+  NIGHTLY: nightly-2026-12-14
+jobs:
+  screen:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: dcee93843318576cd163a733d29a26da07591e64
+          persist-credentials: false
+      - name: Install isolated research toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD)" = dcee93843318576cd163a733d29a26da07591e64
+          begin="$(date +%s%N)"
+          rustup toolchain install "$NIGHTLY" --profile minimal
+          echo "NIGHTLY_SETUP_MS=$((($(date +%s%N)-begin)/1000000))"
+          rustc +"$NIGHTLY" -vV
+          cargo +"$NIGHTLY" -V
+          nproc
+          free -b
+          rustc +"$NIGHTLY" -Zunstable-options --help | grep -- --jobs-frontend
+          test -z "$(git status --porcelain)"
+      - name: Cranelift native build and unwind compatibility only
+        shell: bash
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          dir="$RUNNER_TEMP/857-clif"
+          mkdir "$dir"
+          begin="$(date +%s%N)"
+          if ! rustup component add rustc-codegen-cranelift-preview --toolchain "$NIGHTLY"; then
+            echo "CRANELIFT_SCREEN=COMPONENT_UNAVAILABLE_OR_INSTALL_FAILURE"
+            exit 0
+          fi
+          echo "CRANELIFT_SETUP_MS=$((($(date +%s%N)-begin)/1000000))"
+          rustup component list --toolchain "$NIGHTLY" --installed
+          cat > "$dir/main.rs" <<'RS'
+          fn main() { assert_eq!(vec![1, 2, 3].iter().sum::<i32>(), 6); }
+          RS
+          cat > "$dir/unwind.rs" <<'RS'
+          use std::panic::catch_unwind;
+          #[test]
+          fn catches_unwind() { assert!(catch_unwind(|| panic!("unwind probe")).is_err()); }
+          #[test]
+          #[should_panic(expected = "expected panic probe")]
+          fn expected_panic() { panic!("expected panic probe"); }
+          RS
+          for backend in llvm cranelift; do
+            flags=()
+            if [[ "$backend" == cranelift ]]; then flags+=(-Zcodegen-backend=cranelift); fi
+            if rustc +"$NIGHTLY" -D warnings -Zunstable-options --jobs-frontend=1 "${flags[@]}" "$dir/main.rs" -o "$dir/$backend-main" && "$dir/$backend-main"; then
+              echo "CRANELIFT_PROBE_BUILD_$backend=PASS"
+            else
+              echo "CRANELIFT_PROBE_BUILD_$backend=FAIL"
+              if [[ "$backend" == llvm ]]; then exit 1; fi
+              continue
+            fi
+            if rustc +"$NIGHTLY" -D warnings -Zunstable-options --jobs-frontend=1 "${flags[@]}" -Cpanic=unwind --test "$dir/unwind.rs" -o "$dir/$backend-unwind" && "$dir/$backend-unwind"; then
+              echo "CRANELIFT_PROBE_UNWIND_$backend=PASS"
+            else
+              echo "CRANELIFT_PROBE_UNWIND_$backend=FAIL"
+              if [[ "$backend" == llvm ]]; then exit 1; fi
+            fi
+          done
+          echo "CRANELIFT_SCREEN=COMPATIBILITY_ONLY"
+      - name: Balanced same-nightly frontend cold-check screening
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/857-frontend"
+          mkdir "$dir"
+          export CARGO_TARGET_DIR="$dir/target"
+          unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+          cargo +"$NIGHTLY" fetch --locked
+          for pair in "1 1" "2 2" "3 2" "4 1"; do
+            read -r rep threads <<< "$pair"
+            rm -rf "$CARGO_TARGET_DIR"
+            begin="$(date +%s%N)"
+            RUSTFLAGS="-D warnings -Zunstable-options --jobs-frontend=$threads" \
+              /usr/bin/time -v -o "$dir/$rep.time" \
+              cargo +"$NIGHTLY" check --locked --workspace --all-targets --all-features \
+              --message-format=json-render-diagnostics > "$dir/$rep.jsonl"
+            echo "CHECK_MS rep=$rep threads=$threads ms=$((($(date +%s%N)-begin)/1000000))"
+            grep -E 'Maximum resident set size|Elapsed' "$dir/$rep.time"
+            du -sb "$CARGO_TARGET_DIR"
+            test -z "$(git status --porcelain)"
+          done
+          python3 - "$dir" <<'PY'
+          import json, sys
+          from collections import Counter
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          all_units = []
+          for rep in range(1, 5):
+              units = Counter()
+              finished = []
+              for line in (root / f"{rep}.jsonl").read_text().splitlines():
+                  msg = json.loads(line)
+                  if msg["reason"] == "build-finished":
+                      finished.append(msg["success"])
+                  if msg["reason"] != "compiler-artifact":
+                      continue
+                  target = msg["target"]
+                  unit = [msg["package_id"], target["name"], target["kind"], target["crate_types"], target["src_path"], sorted(msg["features"]), msg["profile"]]
+                  units[json.dumps(unit, sort_keys=True)] += 1
+              assert finished == [True] and units, (rep, finished)
+              all_units.append(units)
+              print(f"FRONTEND_PROOF rep={rep} compiler_units={sum(units.values())}")
+          assert all(x == all_units[0] for x in all_units), "compiler-unit parity failed"
+          print("FRONTEND_COLD_CHECK_PARITY_PASS")
+          PY
