@@ -1,0 +1,4 @@
+# CI-only macOS test override, explicitly selected by both native test commands.
+# Preserve workspace-member diagnostics and all other profiles.
+[profile.test.package."*"]
+debug = 0

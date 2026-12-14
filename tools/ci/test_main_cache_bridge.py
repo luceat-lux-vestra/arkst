@@ -7,11 +7,15 @@ import unittest
 from fnmatch import fnmatchcase
 from pathlib import Path
 import re
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 PRODUCER = ROOT / ".github/workflows/sccache-main-producer.yml"
 CONSUMER = ROOT / ".github/workflows/ci.yml"
 RUST_CACHE = "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0"
+MACOS_PROFILE = ROOT / ".cargo/ci-macos-test.toml"
+MACOS_PROFILE_ARGS = "${{ matrix.os == 'macos-latest' && '--config .cargo/ci-macos-test.toml' || '' }}"
+MACOS_PROFILE_KEY = "${{ matrix.os == 'macos-latest' && format('macos-test-profile-{0}', hashFiles('.cargo/ci-macos-test.toml')) || '' }}"
 
 # The producer is an optional CI cache warmer, not a second main product-test run.
 # Cargo dependency/build configuration changes seed; ordinary source/docs do not.
@@ -113,6 +117,20 @@ def validate(producer: str, consumer: str) -> None:
     require(section, RUST_CACHE, "same pinned PR Rust cache action")
     require(section, "matrix.os != 'ubuntu-26.04-arm'", "non-Linux matrix guard")
     require(section, "save-if: false", "PR cannot create per-merge-ref cache")
+    # The profile must select the same workload and distinct fallback family
+    # in the producer and consumer, without changing the Windows cache key.
+    seed_cache = seed.split("      - name: Restore and populate protected-main Rust test cache", 1)[1].split("      - name:", 1)[0]
+    require(seed_cache, f"key: {MACOS_PROFILE_KEY}", "producer macOS profile cache identity")
+    require(section, f"key: {MACOS_PROFILE_KEY}", "consumer macOS profile cache identity")
+    test_consumer = consumer.split("\n  test:\n", 1)[1]
+    for command in (
+        "cargo test --locked -p arkst-cli --no-default-features",
+        "cargo test --locked --workspace --all-targets --all-features",
+    ):
+        require(seed, f"run: {command} {MACOS_PROFILE_ARGS}", "producer macOS test profile")
+        require(test_consumer, f"run: {command} {MACOS_PROFILE_ARGS}", "consumer macOS test profile")
+    if MACOS_PROFILE_ARGS in consumer.split("\n  test:\n", 1)[0] or MACOS_PROFILE_ARGS in producer.split("\n  test:\n", 1)[0]:
+        raise ValueError("macOS test profile escaped platform test jobs")
     if "save-if: true" in section:
         raise ValueError("PR Rust cache must not be writable")
     # This CI-only LGPL-3.0 action was already pinned in CI before the
@@ -140,6 +158,28 @@ class MainCacheBridgeContractTests(unittest.TestCase):
 
     def test_current_repository_contract(self) -> None:
         validate(self.producer, self.consumer)
+
+    def test_macos_profile_preserves_workspace_and_other_profiles(self) -> None:
+        self.assertEqual(
+            tomllib.loads(MACOS_PROFILE.read_text(encoding="utf-8")),
+            {"profile": {"test": {"package": {"*": {"debug": 0}}}}},
+        )
+
+    def test_macos_profile_cache_identity_must_match(self) -> None:
+        for side in ("producer", "consumer"):
+            with self.subTest(side=side):
+                seed = self.producer.replace(MACOS_PROFILE_KEY, "'other-profile'", 1) if side == "producer" else self.producer
+                pr = self.consumer.replace(MACOS_PROFILE_KEY, "'other-profile'", 1) if side == "consumer" else self.consumer
+                with self.assertRaises(ValueError):
+                    validate(seed, pr)
+
+    def test_macos_profile_applies_to_both_test_commands(self) -> None:
+        for side in ("producer", "consumer"):
+            with self.subTest(side=side):
+                seed = self.producer.replace(" " + MACOS_PROFILE_ARGS, "", 1) if side == "producer" else self.producer
+                pr = self.consumer.replace(" " + MACOS_PROFILE_ARGS, "", 1) if side == "consumer" else self.consumer
+                with self.assertRaises(ValueError):
+                    validate(seed, pr)
 
     def test_dependency_only_seed_scope(self) -> None:
         validate_seed_paths(self.producer)
