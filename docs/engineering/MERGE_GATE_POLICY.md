@@ -98,11 +98,12 @@ non-strict status enforcement does not remove Arkst's exact-final-HEAD and
 current-composition review obligation.
 
 Do not require an administrator inventory or human shell readback solely
-because a PR, commit or workflow file changed. Verify affected
-administrator-only controls at initial adoption, on actual setting or material
+because a PR, commit or workflow file changed. Verify all affected controls,
+whether publicly readable or administrator-only, at initial adoption, on
+actual setting or material
 trust-boundary changes (including required contexts, bypass rights,
-privileged events/tokens, untrusted-code access or cache/artifact publication
-authority), concrete relevant drift or incident/recovery evidence, and
+privileged events/tokens, untrusted-code access, security reporting, ownership
+or cache/artifact publication authority), concrete relevant drift or incident/recovery evidence, and
 explicit release or external obligations. A source-only change inside an
 existing trusted workflow with unchanged boundaries is not itself a trigger.
 Use authorized targeted read-only access, not the complete inventory.
@@ -112,15 +113,17 @@ remain UNVERIFIED, never PASS; unrelated unreadable fields do not block
 ordinary merges. Known material relevant drift or missing evidence for a
 triggered required control blocks the affected operation. Explicit malformed
 or nonempty bypass data remains a failure. Keep the existing readable
-ruleset verification; the optional administrative evidence is not a new
-required per-PR check. Never bypass native enforcement.
+ruleset verification; targeted administrator evidence is mandatory when
+triggered, not a new routine per-PR check. Never bypass native enforcement.
 
 The recurring hardening drift audit and automatic issue reporter are retired
 under #850. Existing canonical product, release, security, supply-chain,
 reference and license checks retain their separate authority. Preserve
-explicit release main/tag protection and immutable tag/source identity
-verification before actual publication, plus other applicable release
-obligations. Initial-adoption evidence in #848 remains separately owned and
+explicit release main/tag protection (complete comparison against the accepted
+ruleset policy, including scope, rule inventory, review/status settings,
+producer binding and empty bypass lists) and immutable tag/source identity
+verification before actual publication, plus applicable security reporting,
+ownership, privileged workflow and other release obligations. Initial-adoption evidence in #848 remains separately owned and
 unverified where missing. No recurring or blanket manual audit, replacement
 checker, new required context or dedicated credential. Out-of-band settings
 drift may not be detected immediately. This adopts
