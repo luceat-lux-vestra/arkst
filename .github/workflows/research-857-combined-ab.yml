@@ -1,0 +1,299 @@
+name: Research - combined consolidation and dependency debug (857)
+on:
+  push:
+    branches: ['exp/857-dependency-debug-ab']
+    paths: ['.github/workflows/research-857-combined-ab.yml']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUSTFLAGS: "-D warnings"
+  RUSTUP_TOOLCHAIN: stable
+jobs:
+  paired:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {replicate: 1, first: full, second: dep-debug0}
+          - {replicate: 2, first: dep-debug0, second: full}
+          - {replicate: 3, first: full, second: dep-debug0}
+          - {replicate: 4, first: dep-debug0, second: full}
+    name: combined ${{ matrix.replicate }} (${{ matrix.first }} first)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 99b0df8063ebf52490cf2fb8a4f50af984833bc9
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: stable
+      - name: Verify identities and prepare profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "99b0df8063ebf52490cf2fb8a4f50af984833bc9"
+          git merge-base --is-ancestor "dcee93843318576cd163a733d29a26da07591e64" HEAD
+          git diff --exit-code "dcee93843318576cd163a733d29a26da07591e64" HEAD -- Cargo.toml Cargo.lock .cargo/config.toml ':(glob)**/Cargo.toml'
+          test "$(uname -m)" = arm64
+          rustc -vV | tee "$RUNNER_TEMP/857-rust-id"
+          grep -Fx 'commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf' "$RUNNER_TEMP/857-rust-id"
+          /usr/bin/ld -version_details
+          /usr/bin/xcodebuild -version
+          printf '[profile.test.package."*"]\ndebug = 0\n' > "$RUNNER_TEMP/857-dependency-debug.toml"
+      - uses: typst-community/setup-typst@fbac17edf51dfb2f55acc53e0519c58fc4c9f597
+        with:
+          typst-version: 0.15.1
+      - name: Select exact source and reset target first
+        shell: bash
+        env:
+          VARIANT: ${{ matrix.first }}
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain)"
+          rm -rf target
+          case "$VARIANT" in
+            full) source="dcee93843318576cd163a733d29a26da07591e64" ;;
+            dep-debug0) source="99b0df8063ebf52490cf2fb8a4f50af984833bc9" ;;
+            *) exit 1 ;;
+          esac
+          git checkout --detach "$source"
+          test "$(git rev-parse HEAD)" = "$source"
+          cargo metadata --format-version 1 --no-deps --locked > "$RUNNER_TEMP/857-workspace.json"
+          echo "RESTORE_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        id: first_cache
+        with:
+          prefix-key: research-857-debug-49257912349-1
+          shared-key: ${{ matrix.first }}
+          save-if: false
+      - name: Measure full native proof first
+        shell: bash
+        env:
+          VARIANT: ${{ matrix.first }}
+          CACHE_HIT: ${{ steps.first_cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          test "$CACHE_HIT" = true
+          test "${CARGO_INCREMENTAL:-}" = 0
+          echo "ARM_START=$VARIANT"
+          echo "SOURCE=$(git rev-parse HEAD)"
+          echo "RESTORE_SECONDS=$(($(date +%s)-RESTORE_START))"
+          run_cargo() {
+            if [[ "$VARIANT" == dep-debug0 ]]; then
+              cargo "$@" --config "$RUNNER_TEMP/857-dependency-debug.toml"
+            else
+              cargo "$@"
+            fi
+          }
+          start=$(date +%s)
+          run_cargo test --locked -p arkst-cli --no-default-features 2>&1 | tee "$RUNNER_TEMP/857-$VARIANT-cli.log"
+          echo "CLI_SECONDS=$(($(date +%s)-start))"
+          start=$(date +%s)
+          ARKST_REQUIRE_TYPST=1 run_cargo test --locked --workspace --all-targets --all-features --message-format=json-render-diagnostics 2>&1 | tee "$RUNNER_TEMP/857-$VARIANT-workspace.log"
+          echo "WORKSPACE_SECONDS=$(($(date +%s)-start))"
+          echo "RESTORE_THROUGH_WORKSPACE_SECONDS=$(($(date +%s)-RESTORE_START))"
+          du -sk target
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          names = ("auto_page_break", "backend_integration", "backend_parity", "slides_backend_parity", "slides_pdf_contract")
+          root = Path(os.environ["RUNNER_TEMP"])
+          variant = os.environ["VARIANT"]
+          expected = set(names if variant == "full" else ("consolidated",))
+          members = set(json.loads((root / "857-workspace.json").read_text())["workspace_members"])
+          manifest = Path("crates/arkst-typst-inprocess/Cargo.toml").resolve()
+          selected, executables = {}, set()
+          own, typst = [], []
+          for line in (root / f"857-{variant}-workspace.log").read_text().splitlines():
+              if not line.startswith("{"):
+                  continue
+              try:
+                  x = json.loads(line)
+              except json.JSONDecodeError:
+                  continue
+              if x.get("reason") != "compiler-artifact":
+                  continue
+              target = x["target"]
+              if x.get("executable"):
+                  p = Path(x["executable"]).resolve()
+                  assert p.is_file()
+                  executables.add(p)
+                  if Path(x["manifest_path"]).resolve() == manifest and target["kind"] == ["test"]:
+                      assert target["name"] in expected and os.access(p, os.X_OK), x
+                      assert target["name"] not in selected or selected[target["name"]] == p
+                      selected[target["name"]] = p
+              if x["package_id"] in members and target["kind"] == ["test"]:
+                  own.append(x["profile"]["debuginfo"])
+              if target["name"] == "typst_library" and x["package_id"] not in members and target["kind"] == ["lib"]:
+                  typst.append(x["profile"]["debuginfo"])
+          assert set(selected) == expected, selected
+          assert own and all(v == 2 for v in own), own
+          assert typst and all(v in (0, None) if variant == "dep-debug0" else v == 2 for v in typst), typst
+          print(f"PROFILE_PROOF own_test_debug={sorted(set(own))} typst_library_debug={typst}")
+          print("EXE_COUNT=" + str(len(executables)))
+          print("EXE_BYTES=" + str(sum(p.stat().st_size for p in executables)))
+          print("SELECTED_EXE_COUNT=" + str(len(selected)))
+          print("SELECTED_EXE_BYTES=" + str(sum(p.stat().st_size for p in selected.values())))
+          print("TARGET_LOGICAL_PATH_BYTES=" + str(sum(p.stat().st_size for p in Path("target").rglob("*") if p.is_file() and not p.is_symlink())))
+          (root / f"857-{variant}-targets.json").write_text(json.dumps({str(p):name for name,p in selected.items()}))
+          PY
+          test -z "$(git status --porcelain)"
+          echo "ARM_END=$VARIANT"
+      - name: Select exact source and reset target second
+        shell: bash
+        env:
+          VARIANT: ${{ matrix.second }}
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain)"
+          rm -rf target
+          case "$VARIANT" in
+            full) source="dcee93843318576cd163a733d29a26da07591e64" ;;
+            dep-debug0) source="99b0df8063ebf52490cf2fb8a4f50af984833bc9" ;;
+            *) exit 1 ;;
+          esac
+          git checkout --detach "$source"
+          test "$(git rev-parse HEAD)" = "$source"
+          cargo metadata --format-version 1 --no-deps --locked > "$RUNNER_TEMP/857-workspace.json"
+          echo "RESTORE_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        id: second_cache
+        with:
+          prefix-key: research-857-debug-49257912349-1
+          shared-key: ${{ matrix.second }}
+          save-if: false
+      - name: Measure full native proof second
+        shell: bash
+        env:
+          VARIANT: ${{ matrix.second }}
+          CACHE_HIT: ${{ steps.second_cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          test "$CACHE_HIT" = true
+          test "${CARGO_INCREMENTAL:-}" = 0
+          echo "ARM_START=$VARIANT"
+          echo "SOURCE=$(git rev-parse HEAD)"
+          echo "RESTORE_SECONDS=$(($(date +%s)-RESTORE_START))"
+          run_cargo() {
+            if [[ "$VARIANT" == dep-debug0 ]]; then
+              cargo "$@" --config "$RUNNER_TEMP/857-dependency-debug.toml"
+            else
+              cargo "$@"
+            fi
+          }
+          start=$(date +%s)
+          run_cargo test --locked -p arkst-cli --no-default-features 2>&1 | tee "$RUNNER_TEMP/857-$VARIANT-cli.log"
+          echo "CLI_SECONDS=$(($(date +%s)-start))"
+          start=$(date +%s)
+          ARKST_REQUIRE_TYPST=1 run_cargo test --locked --workspace --all-targets --all-features --message-format=json-render-diagnostics 2>&1 | tee "$RUNNER_TEMP/857-$VARIANT-workspace.log"
+          echo "WORKSPACE_SECONDS=$(($(date +%s)-start))"
+          echo "RESTORE_THROUGH_WORKSPACE_SECONDS=$(($(date +%s)-RESTORE_START))"
+          du -sk target
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          names = ("auto_page_break", "backend_integration", "backend_parity", "slides_backend_parity", "slides_pdf_contract")
+          root = Path(os.environ["RUNNER_TEMP"])
+          variant = os.environ["VARIANT"]
+          expected = set(names if variant == "full" else ("consolidated",))
+          members = set(json.loads((root / "857-workspace.json").read_text())["workspace_members"])
+          manifest = Path("crates/arkst-typst-inprocess/Cargo.toml").resolve()
+          selected, executables = {}, set()
+          own, typst = [], []
+          for line in (root / f"857-{variant}-workspace.log").read_text().splitlines():
+              if not line.startswith("{"):
+                  continue
+              try:
+                  x = json.loads(line)
+              except json.JSONDecodeError:
+                  continue
+              if x.get("reason") != "compiler-artifact":
+                  continue
+              target = x["target"]
+              if x.get("executable"):
+                  p = Path(x["executable"]).resolve()
+                  assert p.is_file()
+                  executables.add(p)
+                  if Path(x["manifest_path"]).resolve() == manifest and target["kind"] == ["test"]:
+                      assert target["name"] in expected and os.access(p, os.X_OK), x
+                      assert target["name"] not in selected or selected[target["name"]] == p
+                      selected[target["name"]] = p
+              if x["package_id"] in members and target["kind"] == ["test"]:
+                  own.append(x["profile"]["debuginfo"])
+              if target["name"] == "typst_library" and x["package_id"] not in members and target["kind"] == ["lib"]:
+                  typst.append(x["profile"]["debuginfo"])
+          assert set(selected) == expected, selected
+          assert own and all(v == 2 for v in own), own
+          assert typst and all(v in (0, None) if variant == "dep-debug0" else v == 2 for v in typst), typst
+          print(f"PROFILE_PROOF own_test_debug={sorted(set(own))} typst_library_debug={typst}")
+          print("EXE_COUNT=" + str(len(executables)))
+          print("EXE_BYTES=" + str(sum(p.stat().st_size for p in executables)))
+          print("SELECTED_EXE_COUNT=" + str(len(selected)))
+          print("SELECTED_EXE_BYTES=" + str(sum(p.stat().st_size for p in selected.values())))
+          print("TARGET_LOGICAL_PATH_BYTES=" + str(sum(p.stat().st_size for p in Path("target").rglob("*") if p.is_file() and not p.is_symlink())))
+          (root / f"857-{variant}-targets.json").write_text(json.dumps({str(p):name for name,p in selected.items()}))
+          PY
+          test -z "$(git status --porcelain)"
+          echo "ARM_END=$VARIANT"
+      - name: Compare actual named test outcomes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          from collections import Counter
+          names = ("auto_page_break", "backend_integration", "backend_parity", "slides_backend_parity", "slides_pdf_contract")
+          def load(variant, phase):
+              path = Path(os.environ["RUNNER_TEMP"]) / f"857-{variant}-{phase}.log"
+              text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", path.read_text())
+              selected = Counter()
+              other = Counter()
+              groups = []
+              current = None
+              targets = json.loads((Path(os.environ["RUNNER_TEMP"]) / f"857-{variant}-targets.json").read_text()) if phase == "workspace" else {}
+              seen = set()
+              for line in text.splitlines():
+                  m = re.search(r"Running tests/([A-Za-z0-9_]+)\.rs\s+\((.+)\)\s*$", line)
+                  if m:
+                      name, executable = m.groups()
+                      current = targets.get(str(Path(executable).resolve()))
+                      if current is not None:
+                          assert current == name
+                          seen.add(current)
+                  elif re.search(r"Running (?:unittests|tests|benches)|Doc-tests", line):
+                      current = None
+                  m = re.fullmatch(r"test (.+?) \.\.\. (ok|ignored|FAILED)(?:\s.*)?", line)
+                  if m:
+                      test, result = m.groups()
+                      if current in names and variant == "full":
+                          selected[(current + "::" + test, result)] += 1
+                      elif current == "consolidated" and variant == "dep-debug0":
+                          assert test.split("::",1)[0] in names, test
+                          selected[(test,result)] += 1
+                      else:
+                          other[(test,result)] += 1
+                  m = re.search(r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out", line)
+                  if m:
+                      groups.append(tuple(map(int,m.groups())))
+              assert seen == set(targets.values()), (phase, variant, seen, targets)
+              assert groups and all(g[1] == 0 for g in groups)
+              assert sum(other.values()) + sum(selected.values()) == sum(g[0]+g[2] for g in groups)
+              return selected, other, groups
+          for phase in ("cli", "workspace"):
+              a, ao, ag = load("full",phase)
+              b, bo, bg = load("dep-debug0",phase)
+              assert a == b and ao == bo, (phase, a-b, b-a, ao-bo, bo-ao)
+              assert tuple(map(sum,zip(*ag))) == tuple(map(sum,zip(*bg))), phase
+              if phase == "workspace":
+                  assert sum(a.values()) == 37 and {n.split("::",1)[0] for n,_ in a} == set(names)
+                  assert len(ag)-len(bg) == 4
+              else:
+                  assert not a and len(ag) == len(bg)
+              print(f"PARITY_PASS phase={phase} selected={sum(a.values())} total={sum(a.values())+sum(ao.values())} groups={len(ag)}->{len(bg)}")
+          PY
