@@ -56,6 +56,7 @@ skip = [
   "docs/**",
   "*.md",
   ".cargo/config.toml",
+  ".cargo/ci-macos-test.toml",
   ".gitignore",
   ".gitattributes",
   ".editorconfig",

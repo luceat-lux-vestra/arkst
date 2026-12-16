@@ -318,6 +318,8 @@ jobs:
         with:
           # PR caches are refs/pull/*/merge scoped; sibling PRs cannot reuse
           # them. Restore trusted protected-main caches without PR cache writes.
+          # Keep the macOS profile family separate, including fallback keys.
+          key: ${{ matrix.os == 'macos-latest' && format('macos-test-profile-{0}', hashFiles('.cargo/ci-macos-test.toml')) || '' }}
           save-if: false
       - name: Restore dependency-only Rust cache (Ubuntu)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -457,10 +459,10 @@ jobs:
         run: sccache --zero-stats
       - name: Test default CLI feature boundary
         if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.scope.outputs.docs_only != 'true' }}
-        run: cargo test --locked -p arkst-cli --no-default-features
+        run: cargo test --locked -p arkst-cli --no-default-features ${{ matrix.os == 'macos-latest' && '--config .cargo/ci-macos-test.toml' || '' }}
       - name: Test (Typst required)
         if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.scope.outputs.docs_only != 'true' }}
-        run: cargo test --locked --workspace --all-targets --all-features
+        run: cargo test --locked --workspace --all-targets --all-features ${{ matrix.os == 'macos-latest' && '--config .cargo/ci-macos-test.toml' || '' }}
         env:
           ARKST_REQUIRE_TYPST: "1"
       - name: Verify CLI dependency feature boundary

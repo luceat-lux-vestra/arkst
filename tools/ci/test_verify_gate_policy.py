@@ -49,7 +49,7 @@ required_check_integration_id = 15368
 strict_required_status_checks_policy = false
 [compatibility_scope]
 run = ["crates/**", "tools/**", "tests/**", "docs/compatibility/**"]
-skip = ["docs/**", "*.md", ".github/**", ".cargo/config.toml", ".mailmap", "clippy.toml"]
+skip = ["docs/**", "*.md", ".github/**", ".cargo/config.toml", ".cargo/ci-macos-test.toml", ".mailmap", "clippy.toml"]
 [[producer]]
 workflow = ".github/workflows/ci.yml"
 job = "fmt"
@@ -321,7 +321,7 @@ rationale = "fixture"
         tmp, root, policy = self.make_repo()
         self.addCleanup(tmp.cleanup)
         relevant, paths, unknown = mod.compatibility_scope(
-            policy, [".cargo/config.toml", ".mailmap", "clippy.toml"]
+            policy, [".cargo/config.toml", ".cargo/ci-macos-test.toml", ".mailmap", "clippy.toml"]
         )
         self.assertFalse(relevant)
         self.assertEqual(paths, [])

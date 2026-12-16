@@ -82,6 +82,27 @@ CLI integration tests:
 - Cross-platform path handling
 - Output overwrite protection
 
+## macOS CI Test Profile
+
+The macOS native test job and its protected-main cache producer use
+`.cargo/ci-macos-test.toml` for both Cargo test commands. It removes debug
+information only from non-workspace dependencies in the test profile; Arkst
+workspace test debug information and debug assertions stay enabled. Dependency
+internal source-line diagnostics may be reduced. Linux, Windows, release builds,
+and ordinary local Cargo commands keep their existing profiles. The explicit
+profile-content cache key separates both exact and fallback macOS caches from the
+previous configuration; the first run after migration may be cold. The existing
+main-only producer remains the only reusable platform-cache writer.
+
+The [profile-only paired experiment](https://github.com/luceat-lux-vestra/arkst/actions/runs/49257912349)
+measured 1.996 GB less logical target data, a 46.15% smaller compressed archive,
+and mean cache-restore through workspace completion of 243 s to 196 s.
+The separate [combined experiment](https://github.com/luceat-lux-vestra/arkst/actions/runs/49262860365)
+changed both the test harness (#858) and dependency debug profile: logical target
+10.307 GB to 7.627 GB and mean restore-through-workspace 245.50 s to 197.75 s.
+The combined gains cannot be attributed to the profile alone. Both are warm-cache
+experimental results, not whole Merge Gate timing or guaranteed production gains.
+
 ## Typst Integration Tests
 
 Backend tests that invoke a **real** `typst` executable live in
