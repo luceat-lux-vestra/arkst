@@ -253,7 +253,7 @@ def validate(producer: str, consumer: str) -> None:
         # Reject unsupported escapes and continuations instead of checking
         # the raw backslashes as part of a Cargo path.
         extra = re.sub(
-            r"""(?m)^[ \t]*(?:-[ \t]+)?(?:run|'run'|"run"):[ \t]*(".*)$""",
+            r"""(?m)^[ \t]*(?:-[ \t]+)?(?:run|'run'|"run"):[ \t\r\n]*(".*)$""",
             lambda match: json.loads(match.group(1)),
             active.replace(MACOS_PROFILE_ARGS, ""),
         )
@@ -358,6 +358,7 @@ class MainCacheBridgeContractTests(unittest.TestCase):
             "run: 'cargo test --locked --config .cargo/ci-macos-test.toml'",
             'run: "cargo test --locked --config .cargo/ci-macos-test.toml"',
             r'run: "cargo test --locked --config \".cargo/ci-macos-test.toml\""',
+            'run: # quoted scalar below key\n\n          ' + r'"cargo test --locked --config \".cargo/ci-macos-test.toml\""',
             r'run: "cargo test --config=\u0022.cargo/ci-macos-test.toml\u0022"',
             "run: >-\n        cargo test --locked --config\n        .cargo/ci-macos-test.toml",
         ):
@@ -451,6 +452,7 @@ class MainCacheBridgeContractTests(unittest.TestCase):
         annotated = self.consumer.replace(original, f"      # {MACOS_PROFILE_ARGS}\n{original}", 1)
         annotated += "\n  diagnostic:\n    steps:\n      - run: cat .cargo/ci-macos-test.toml\n"
         annotated += r'      - run: "cargo check --config \"other.toml\""' + "\n"
+        annotated += '      - run:\n          "cargo check --config other.toml"\n'
         validate(self.producer, annotated)
 
     def test_normalized_extra_profile_selection_rejected(self) -> None:
