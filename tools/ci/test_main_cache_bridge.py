@@ -250,17 +250,14 @@ def validate(producer: str, consumer: str) -> None:
         # literal --config selections, not ordinary references to the filename.
         # This is a restricted workflow contract, not a general shell parser.
         # Decode the JSON-compatible subset of YAML double-quoted commands.
-        # Fall back to the raw scalar for unrelated valid YAML escapes, while
-        # failing closed if an unsupported double-quoted scalar references
-        # cargo --config or the macOS profile filename.
+        # Fail closed with a clear ValueError for any unsupported YAML escape
+        # or multiline double-quoted scalar rather than scanning raw text.
         def _decode_run_scalar(match: re.Match[str]) -> str:
             raw = match.group(1)
             try:
                 return json.loads(raw)
             except json.JSONDecodeError as exc:
-                if "ci-macos-test.toml" in raw.lower() or "--config" in raw:
-                    raise ValueError(f"unsupported YAML double-quoted run scalar: {raw!r}") from exc
-                return raw
+                raise ValueError(f"unsupported YAML double-quoted run scalar: {raw!r}") from exc
 
         extra = re.sub(
             r"""(?m)^[ \t]*(?:-[ \t]+)?(?:run|'run'|"run"):[ \t\r\n]*(".*)$""",
@@ -273,17 +270,15 @@ def validate(producer: str, consumer: str) -> None:
         ):
             # Resolve shell quote concatenation (e.g. ".cargo/ci-"macos-test.toml)
             # and strip surrounding YAML/shell quotes. Compare case-insensitively
-            # because macOS runners use case-insensitive APFS by default.
+            # because macOS runners use case-insensitive APFS by default, and
+            # fail closed on shell expansion or escape characters in --config.
             raw_token = match.group(1)
             dequoted = raw_token.replace('"', "").replace("'", "")
             norm = posixpath.normpath(dequoted).lower()
-            norm_glob = posixpath.normpath(dequoted.rstrip("*?")).lower()
             if (
                 norm.endswith("/ci-macos-test.toml")
                 or norm == "ci-macos-test.toml"
-                or norm_glob.endswith("/ci-macos-test.toml")
-                or norm_glob == "ci-macos-test.toml"
-                or (any(ch in dequoted for ch in "*?$`") and "ci-macos-test" in dequoted.lower())
+                or any(ch in dequoted for ch in "*?$`\\[{")
             ):
                 raise ValueError("unexpected direct macOS profile selection")
     if "save-if: true" in section:
@@ -389,7 +384,13 @@ class MainCacheBridgeContractTests(unittest.TestCase):
             "run: cargo check --config=.cargo/ci-macos-test.toml*",
             'run: cargo check --config ".cargo/ci-"macos-test.toml',
             "run: cargo check --config .cargo/CI-MACOS-TEST.TOML",
+            r"run: cargo check --config .cargo/ci-macos-test\.toml",
+            "run: cargo check --config .cargo/[c]i-macos-test.toml",
+            "run: cargo check --config .cargo/{ci-macos-test.toml,other.toml}",
+            "run: P=.cargo/ci-macos-test.toml; cargo check --config $P",
             r'run: "cargo test --config \x22.cargo/ci-macos-test.toml\x22"',
+            r'run: "cargo test \x2d-config .cargo/\x63i-macos-test.toml"',
+            'run: "cargo test --locked\n          --config \\".cargo/ci-macos-test.toml\\""',
         ):
             for side in ("producer", "consumer"):
                 with self.subTest(run=run, side=side):
@@ -398,15 +399,6 @@ class MainCacheBridgeContractTests(unittest.TestCase):
                     seed, pr = (bad, self.consumer) if side == "producer" else (self.producer, bad)
                     with self.assertRaises(ValueError):
                         validate(seed, pr)
-
-    def test_unrelated_yaml_escape_in_double_quoted_run_allowed(self) -> None:
-        run = r'run: "printf \x22ok\x22"'
-        for side in ("producer", "consumer"):
-            with self.subTest(side=side):
-                source = self.producer if side == "producer" else self.consumer
-                ok = source + f"\n  decoy:\n    steps:\n      - {run}\n"
-                seed, pr = (ok, self.consumer) if side == "producer" else (self.producer, ok)
-                validate(seed, pr)
 
     def test_profile_command_in_later_job_cannot_satisfy_native_step(self) -> None:
         command = "cargo test --locked --workspace --all-targets --all-features"
