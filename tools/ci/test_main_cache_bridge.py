@@ -250,19 +250,41 @@ def validate(producer: str, consumer: str) -> None:
         # literal --config selections, not ordinary references to the filename.
         # This is a restricted workflow contract, not a general shell parser.
         # Decode the JSON-compatible subset of YAML double-quoted commands.
-        # Reject unsupported escapes and continuations instead of checking
-        # the raw backslashes as part of a Cargo path.
+        # Fall back to the raw scalar for unrelated valid YAML escapes, while
+        # failing closed if an unsupported double-quoted scalar references
+        # cargo --config or the macOS profile filename.
+        def _decode_run_scalar(match: re.Match[str]) -> str:
+            raw = match.group(1)
+            try:
+                return json.loads(raw)
+            except json.JSONDecodeError as exc:
+                if "ci-macos-test.toml" in raw.lower() or "--config" in raw:
+                    raise ValueError(f"unsupported YAML double-quoted run scalar: {raw!r}") from exc
+                return raw
+
         extra = re.sub(
             r"""(?m)^[ \t]*(?:-[ \t]+)?(?:run|'run'|"run"):[ \t\r\n]*(".*)$""",
-            lambda match: json.loads(match.group(1)),
+            _decode_run_scalar,
             active.replace(MACOS_PROFILE_ARGS, ""),
         )
-        for match in re.finditer(r"""--config(?:[ \t\r\n]+|=)(?:"([^"\n]+)"|'([^'\n]+)'|([^ \t\r\n;&|<>()]+))""", extra):
-            # A surrounding YAML scalar quote can be attached to a bare
-            # shell argument. Strip boundary quotes conservatively. Folded
-            # YAML line breaks are included in the separator above.
-            path = next(value for value in match.groups() if value is not None).strip("'\"")
-            if posixpath.normpath(path).endswith("/ci-macos-test.toml") or path == "ci-macos-test.toml":
+        for match in re.finditer(
+            r"""--config(?:[ \t\r\n]+|=)((?:"[^"\n]*"|'[^'\n]*'|[^ \t\r\n;&|<>()"']+)+)""",
+            extra,
+        ):
+            # Resolve shell quote concatenation (e.g. ".cargo/ci-"macos-test.toml)
+            # and strip surrounding YAML/shell quotes. Compare case-insensitively
+            # because macOS runners use case-insensitive APFS by default.
+            raw_token = match.group(1)
+            dequoted = raw_token.replace('"', "").replace("'", "")
+            norm = posixpath.normpath(dequoted).lower()
+            norm_glob = posixpath.normpath(dequoted.rstrip("*?")).lower()
+            if (
+                norm.endswith("/ci-macos-test.toml")
+                or norm == "ci-macos-test.toml"
+                or norm_glob.endswith("/ci-macos-test.toml")
+                or norm_glob == "ci-macos-test.toml"
+                or (any(ch in dequoted for ch in "*?$`") and "ci-macos-test" in dequoted.lower())
+            ):
                 raise ValueError("unexpected direct macOS profile selection")
     if "save-if: true" in section:
         raise ValueError("PR Rust cache must not be writable")
@@ -364,6 +386,10 @@ class MainCacheBridgeContractTests(unittest.TestCase):
             'run: # quoted scalar below key\n\n          ' + r'"cargo test --locked --config \".cargo/ci-macos-test.toml\""',
             r'run: "cargo test --config=\u0022.cargo/ci-macos-test.toml\u0022"',
             "run: >-\n        cargo test --locked --config\n        .cargo/ci-macos-test.toml",
+            "run: cargo check --config=.cargo/ci-macos-test.toml*",
+            'run: cargo check --config ".cargo/ci-"macos-test.toml',
+            "run: cargo check --config .cargo/CI-MACOS-TEST.TOML",
+            r'run: "cargo test --config \x22.cargo/ci-macos-test.toml\x22"',
         ):
             for side in ("producer", "consumer"):
                 with self.subTest(run=run, side=side):
@@ -372,6 +398,15 @@ class MainCacheBridgeContractTests(unittest.TestCase):
                     seed, pr = (bad, self.consumer) if side == "producer" else (self.producer, bad)
                     with self.assertRaises(ValueError):
                         validate(seed, pr)
+
+    def test_unrelated_yaml_escape_in_double_quoted_run_allowed(self) -> None:
+        run = r'run: "printf \x22ok\x22"'
+        for side in ("producer", "consumer"):
+            with self.subTest(side=side):
+                source = self.producer if side == "producer" else self.consumer
+                ok = source + f"\n  decoy:\n    steps:\n      - {run}\n"
+                seed, pr = (ok, self.consumer) if side == "producer" else (self.producer, ok)
+                validate(seed, pr)
 
     def test_profile_command_in_later_job_cannot_satisfy_native_step(self) -> None:
         command = "cargo test --locked --workspace --all-targets --all-features"
