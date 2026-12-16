@@ -257,7 +257,7 @@ def validate(producer: str, consumer: str) -> None:
             lambda match: json.loads(match.group(1)),
             active.replace(MACOS_PROFILE_ARGS, ""),
         )
-        for match in re.finditer(r"""--config(?:[ \t\r\n]+|=)(?:"([^"\n]+)"|'([^'\n]+)'|([^ \t\r\n;]+))""", extra):
+        for match in re.finditer(r"""--config(?:[ \t\r\n]+|=)(?:"([^"\n]+)"|'([^'\n]+)'|([^ \t\r\n;&|<>()]+))""", extra):
             # A surrounding YAML scalar quote can be attached to a bare
             # shell argument. Strip boundary quotes conservatively. Folded
             # YAML line breaks are included in the separator above.
@@ -355,6 +355,9 @@ class MainCacheBridgeContractTests(unittest.TestCase):
 
     def test_quoted_and_folded_extra_profile_commands_rejected(self) -> None:
         for run in (
+            "run: cargo check --locked --config=.cargo/ci-macos-test.toml&& true",
+            "run: cargo check --config .cargo/ci-macos-test.toml|cat",
+            "run: cargo check --config=.cargo/ci-macos-test.toml>log",
             "run: 'cargo test --locked --config .cargo/ci-macos-test.toml'",
             'run: "cargo test --locked --config .cargo/ci-macos-test.toml"',
             r'run: "cargo test --locked --config \".cargo/ci-macos-test.toml\""',
