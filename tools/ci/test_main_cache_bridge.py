@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -248,7 +249,14 @@ def validate(producer: str, consumer: str) -> None:
         # The two exact named commands are already required. Check additional
         # literal --config selections, not ordinary references to the filename.
         # This is a restricted workflow contract, not a general shell parser.
-        extra = active.replace(MACOS_PROFILE_ARGS, "")
+        # Decode the JSON-compatible subset of YAML double-quoted commands.
+        # Reject unsupported escapes and continuations instead of checking
+        # the raw backslashes as part of a Cargo path.
+        extra = re.sub(
+            r"""(?m)^[ \t]*(?:-[ \t]+)?(?:run|'run'|"run"):[ \t]*(".*)$""",
+            lambda match: json.loads(match.group(1)),
+            active.replace(MACOS_PROFILE_ARGS, ""),
+        )
         for match in re.finditer(r"""--config(?:[ \t\r\n]+|=)(?:"([^"\n]+)"|'([^'\n]+)'|([^ \t\r\n;]+))""", extra):
             # A surrounding YAML scalar quote can be attached to a bare
             # shell argument. Strip boundary quotes conservatively. Folded
@@ -349,6 +357,8 @@ class MainCacheBridgeContractTests(unittest.TestCase):
         for run in (
             "run: 'cargo test --locked --config .cargo/ci-macos-test.toml'",
             'run: "cargo test --locked --config .cargo/ci-macos-test.toml"',
+            r'run: "cargo test --locked --config \".cargo/ci-macos-test.toml\""',
+            r'run: "cargo test --config=\u0022.cargo/ci-macos-test.toml\u0022"',
             "run: >-\n        cargo test --locked --config\n        .cargo/ci-macos-test.toml",
         ):
             for side in ("producer", "consumer"):
@@ -440,6 +450,7 @@ class MainCacheBridgeContractTests(unittest.TestCase):
         original = "      - name: Test default CLI feature boundary\n"
         annotated = self.consumer.replace(original, f"      # {MACOS_PROFILE_ARGS}\n{original}", 1)
         annotated += "\n  diagnostic:\n    steps:\n      - run: cat .cargo/ci-macos-test.toml\n"
+        annotated += r'      - run: "cargo check --config \"other.toml\""' + "\n"
         validate(self.producer, annotated)
 
     def test_normalized_extra_profile_selection_rejected(self) -> None:
