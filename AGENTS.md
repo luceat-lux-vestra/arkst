@@ -2,7 +2,7 @@
 
 Read the repository-local authorities before work:
 
-- [Execution and engineering integrity (EG-AI-001)](docs/engineering/agent-execution-policy.md) and [recovery](docs/engineering/agent-recovery.md)
+- [Portable AI-assisted execution governance](docs/engineering/agent-execution-policy.md): EG-AI-001 (v2) — 3-layer governance (Layer 1 + Layer 3; no local Layer 2 contract adopted), authorization, bounded work units, review isolation, replacement-first design, native CI observation, and anti-hardcoding; paired with [recovery](docs/engineering/agent-recovery.md)
 - [Accepted and superseding ADRs](docs/adr/README.md), [architecture](docs/ARCHITECTURE.md), relevant product/compatibility specifications, [engineering standard](docs/ENGINEERING.md), and [roadmap](docs/ROADMAP.md)
 - [Merge-gate policy](docs/engineering/MERGE_GATE_POLICY.md), [gate inventory](.github/gate-policy.toml), [dependency lifecycle](.github/dependency-update-policy.json), [distribution](docs/engineering/DISTRIBUTION_POLICY.md), [code scanning](docs/engineering/CODE_SCANNING.md) as applicable
 
