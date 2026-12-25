@@ -307,14 +307,16 @@ argument.
 
 ## Arkst-specific agent operating boundaries
 
-The generic execution and recovery contract is defined by
-[EG-AI-001](engineering/agent-execution-policy.md) and
-[recovery](engineering/agent-recovery.md). The following scoped requirements
+[Agent instructions](../AGENTS.md) identify the shared execution and recovery reference for owner-governed work. The following scoped requirements
 summarize domain obligations; accepted ADRs and architecture remain the
 authority for ownership. Do not infer new architecture from a summary.
 Confirm checkout and task attachment using `git status --short --branch`
 and `git log -1 --oneline --decorate` where a local checkout exists.
 Do not use sibling/external worktrees without explicit approval.
+
+### Candidate and current-composition evidence
+
+Retain Arkst's exact current-composition proof through [Merge Gate](engineering/MERGE_GATE_POLICY.md) and its component inventory, independently from native loose/strict branch policy. The shared policy reference in [AGENTS.md](../AGENTS.md) governs ordinary review freshness and CI obligations; Arkst additionally requires a target-specific evidence record when an unchanged HEAD's base advances. Record the PR, old/new base and exact HEAD, actual required-check SHA/event/producer/outcome, resolved mergeability, inspected PR/base deltas and material-interaction assessment, applicable target rules, revalidation and REUSE/REVALIDATE/BLOCKED_UNKNOWN disposition with reason; an old synthetic merge run is not current-composition proof. Independently evaluate affected compatibility/oracle assumptions, compiler/host semantics, source/test/configuration, dependency/toolchain, generated/classifier inputs, and ADR/security contracts. Retain distinct clean-room, compiler, platform, semantic, security and distribution verification; missing required or unknown material target evidence blocks merge. This local proof record is not a separate cross-repository certificate or a universal policy requirement.
 
 ### Architecture guardrails
 
