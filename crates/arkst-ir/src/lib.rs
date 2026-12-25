@@ -317,6 +317,7 @@ fn collect_inline_sources(inlines: &[IrInline], sources: &mut SourceTable) -> Re
             | IrInline::HardBreak { .. }
             | IrInline::RawHtml { .. }
             | IrInline::ExplicitError { .. }
+            | IrInline::InvocationFailure { .. }
             | IrInline::TargetSpecificContent { .. } => {}
         }
     }
@@ -2187,6 +2188,9 @@ enum WireInline {
     ExplicitError {
         component: IrExplicitErrorComponent,
     },
+    InvocationFailure {
+        component: IrInvocationFailureComponent,
+    },
     Code {
         content: String,
         span: SourceSpan,
@@ -2811,6 +2815,9 @@ fn inline_to_wire(inline: &IrInline, sources: &SourceTable) -> Result<WireInline
         IrInline::ExplicitError { component } => WireInline::ExplicitError {
             component: component.clone(),
         },
+        IrInline::InvocationFailure { component } => WireInline::InvocationFailure {
+            component: component.clone(),
+        },
         IrInline::Code { content, span } => WireInline::Code {
             content: content.clone(),
             span: *span,
@@ -3416,6 +3423,7 @@ fn wire_inline_to_ir(
             span,
         },
         WireInline::ExplicitError { component } => IrInline::ExplicitError { component },
+        WireInline::InvocationFailure { component } => IrInline::InvocationFailure { component },
         WireInline::Code { content, span } => IrInline::Code { content, span },
         WireInline::Keybinding { parts, span } => IrInline::Keybinding { parts, span },
         WireInline::SoftBreak { span } => IrInline::SoftBreak { span },
@@ -4080,6 +4088,10 @@ pub enum IrInline {
     /// An independently evidenced inline explicit-error output owned by a
     /// bounded Markdown inline/container context.
     ExplicitError { component: IrExplicitErrorComponent },
+    /// A failed invocation rendered by an inline output owner after rollback.
+    InvocationFailure {
+        component: IrInvocationFailureComponent,
+    },
     /// An inline code span (`monospace`).
     ///
     /// The content is opaque literal text and is never evaluated or recursed

@@ -505,6 +505,15 @@ pub(crate) fn plan<T>(
 }
 
 impl BindingPlan {
+    /// Source-order index of an explicitly supplied argument, for consumers
+    /// that select a lazy evaluation target after binding preflight.
+    pub(crate) fn candidate_index(&self, slot: usize) -> Option<usize> {
+        match self.slots.get(slot)? {
+            PlannedSlot::Candidate(index) => Some(*index),
+            _ => None,
+        }
+    }
+
     /// Apply a previously validated structural plan to evaluated candidates.
     /// This is deliberately the only post-evaluation slot assignment path.
     pub(crate) fn bind<T: Clone>(

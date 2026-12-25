@@ -1796,6 +1796,7 @@ fn append_inline_plain_text(inline: &IrInline, output: &mut String) -> Option<()
         | IrInline::InlineCollapse { .. }
         | IrInline::RawHtml { .. }
         | IrInline::ExplicitError { .. }
+        | IrInline::InvocationFailure { .. }
         | IrInline::TargetSpecificContent { .. } => return None,
         IrInline::Image { .. } => return None,
     }
@@ -1868,6 +1869,7 @@ fn plain_text_from_inlines(inlines: &[IrInline], output: &mut String) -> Option<
             | IrInline::InlineCollapse { .. }
             | IrInline::RawHtml { .. }
             | IrInline::ExplicitError { .. }
+            | IrInline::InvocationFailure { .. }
             | IrInline::TargetSpecificContent { .. } => {
                 return None;
             }
