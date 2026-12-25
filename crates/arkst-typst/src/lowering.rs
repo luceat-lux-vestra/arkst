@@ -695,7 +695,7 @@ impl LoweringContext {
             IrComponent::SpeakerNote(note) => self.lower_speaker_note(note),
             IrComponent::Fragment(fragment) => self.lower_fragment(fragment),
             IrComponent::ExplicitError(error) => self.lower_explicit_error(error),
-            IrComponent::InvocationFailure(failure) => self.lower_invocation_failure(failure),
+            IrComponent::InvocationFailure(failure) => self.lower_invocation_failure(failure, true),
         }
     }
 
@@ -732,13 +732,20 @@ impl LoweringContext {
         }
     }
 
-    fn lower_invocation_failure(&mut self, component: &IrInvocationFailureComponent) {
+    fn lower_invocation_failure(
+        &mut self,
+        component: &IrInvocationFailureComponent,
+        trailing_newline: bool,
+    ) {
         let before = self.output.len();
         self.push_str("#block[Error: ");
         self.push_str(&escape_typst_text(&component.message));
         self.push_str("\n#raw(\"");
         self.push_str(&escape_typst_string(&component.source_echo));
-        self.push_str("\", block: true)]\n");
+        self.push_str("\", block: true)]");
+        if trailing_newline {
+            self.push('\n');
+        }
         if component.span.source_id != SourceId(0) {
             self.record_span(component.span, self.output.len() - before);
         }
@@ -1521,6 +1528,9 @@ impl LoweringContext {
             }
             IrInline::ExplicitError { component } => {
                 self.lower_inline_explicit_error(component);
+            }
+            IrInline::InvocationFailure { component } => {
+                self.lower_invocation_failure(component, false);
             }
             IrInline::RawHtml { .. } | IrInline::TargetSpecificContent { .. } => {
                 // Target-specific HTML and parser-owned raw HTML never become
@@ -2506,6 +2516,33 @@ mod tests {
             first.contains("#raw(\".sum {1}\n    invalid\", block: true)"),
             "{first}"
         );
+    }
+
+    #[test]
+    fn lower_inline_invocation_failure_escapes_and_keeps_sibling_text() {
+        let span = SourceSpan::new(SourceId(1), 12, 36);
+        let doc = IrDocument {
+            nodes: vec![IrNode::Paragraph {
+                content: vec![
+                    IrInline::Text { content: "before ".to_string(), span: empty_span() },
+                    IrInline::InvocationFailure {
+                        component: IrInvocationFailureComponent {
+                            message: "Cannot call function match: [invalid]".to_string(),
+                            source_echo: ".match {x} {\"(\"} {Y}".to_string(),
+                            span,
+                        },
+                    },
+                    IrInline::Text { content: " after".to_string(), span: empty_span() },
+                ],
+                span: empty_span(),
+            }],
+            metadata: IrMetadata::default(),
+        };
+        let (code, map) = super::lower_to_typst(&doc);
+        assert!(code.contains("before #block[Error: Cannot call function match: \\[invalid\\]"), "{code}");
+        assert!(code.contains("#raw(\".match {x} {\\\"(\\\"} {Y}\", block: true)] after"), "{code}");
+        assert_eq!(map.len(), 1, "{map:?}");
+        assert_eq!(map[0].original, span);
     }
 
     #[test]

@@ -106,6 +106,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::rc::{Rc, Weak};
 
+mod regex_match;
+use regex_match::MATCH_RECOVERY_HINT;
+
 /// A resolved variable value stored in the evaluation environment.
 ///
 /// Variables can hold any IR value type. The value is fully evaluated
@@ -859,6 +862,33 @@ fn recoverable_invocation_failure_node(
     })
 }
 
+fn recoverable_match_failure(
+    context: &EvaluationContext<'_>,
+    owner: SourceSpan,
+    diagnostics: &[Diagnostic],
+) -> Option<IrInvocationFailureComponent> {
+    // The failure's primary remains at the pattern or at the actual
+    // callback failure. Only the related match site controls rendering.
+    let mut errors = diagnostics
+        .iter()
+        .filter(|diagnostic| matches!(diagnostic.severity, Severity::Error));
+    let diagnostic = errors.next()?;
+    if errors.next().is_some() || !diagnostic.hints.iter().any(|hint| hint == MATCH_RECOVERY_HINT) {
+        return None;
+    }
+    let span = *diagnostic.secondary.last()?;
+    if span.source_id != owner.source_id || span.start < owner.start || span.end > owner.end {
+        return None;
+    }
+    let source = context.resources?.source_text(span.source_id)?;
+    let source_echo = source.get(span.start..span.end)?.to_string();
+    (!source_echo.trim().is_empty()).then(|| IrInvocationFailureComponent {
+        message: diagnostic.message.clone(),
+        source_echo,
+        span,
+    })
+}
+
 fn recovery_body_content_end(source: &arkst_source::SourceText, span: ByteSpan) -> Option<usize> {
     let body = source.slice(span)?;
     let line_ending_len = if body.ends_with("\r\n") {
@@ -945,6 +975,7 @@ fn frontend_chain_recovery_span(
 
 fn materialize_document_invocation_outcome(
     outcome: CallOutcome,
+    invocation_span: SourceSpan,
     recovery_span: Option<SourceSpan>,
     diagnostics_before: usize,
     diagnostics: &[Diagnostic],
@@ -952,16 +983,16 @@ fn materialize_document_invocation_outcome(
 ) -> Vec<IrNode> {
     match outcome {
         CallOutcome::Value(value) => value.try_into_content_nodes().unwrap_or_default(),
-        CallOutcome::Failed => recovery_span
-            .and_then(|span| {
-                recoverable_invocation_failure_node(
-                    context,
-                    span,
-                    diagnostics.get(diagnostics_before..).unwrap_or_default(),
-                )
-            })
-            .into_iter()
-            .collect(),
+        CallOutcome::Failed => {
+            let diagnostics = diagnostics.get(diagnostics_before..).unwrap_or_default();
+            recoverable_match_failure(context, invocation_span, diagnostics)
+                .map(|failure| IrNode::Component { component: IrComponent::InvocationFailure(failure) })
+                .or_else(|| recovery_span.and_then(|span| {
+                    recoverable_invocation_failure_node(context, span, diagnostics)
+                }))
+                .into_iter()
+                .collect()
+        },
         CallOutcome::NoValue | CallOutcome::Unresolved => Vec::new(),
     }
 }
@@ -1153,6 +1184,7 @@ fn ir_inline_contains_evaluator_executable_state(inline: &IrInline) -> bool {
         | IrInline::PageNumberReset { .. }
         | IrInline::LastHeading { .. }
         | IrInline::ExplicitError { .. }
+        | IrInline::InvocationFailure { .. }
         | IrInline::Code { .. }
         | IrInline::SoftBreak { .. }
         | IrInline::HardBreak { .. }
@@ -4723,6 +4755,7 @@ impl Evaluator {
                     if !matches!(outcome, CallOutcome::Unresolved) {
                         return Some(materialize_document_invocation_outcome(
                             outcome,
+                            call_span,
                             None,
                             diagnostics_before,
                             evaluation_diagnostics,
@@ -4755,6 +4788,7 @@ impl Evaluator {
                         );
                         Some(materialize_document_invocation_outcome(
                             outcome,
+                            call.span,
                             ir_direct_recovery_span(&call.name, call.span, call.raw_body.as_ref()),
                             diagnostics_before,
                             evaluation_diagnostics,
@@ -4819,6 +4853,7 @@ impl Evaluator {
                         );
                         return Some(materialize_document_invocation_outcome(
                             outcome,
+                            span,
                             frontend_chain_recovery_span(invocation, source_id),
                             diagnostics_before,
                             evaluation_diagnostics,
@@ -4849,6 +4884,7 @@ impl Evaluator {
                         );
                         Some(materialize_document_invocation_outcome(
                             outcome,
+                            chain.span,
                             ir_chain_recovery_span(
                                 chain.span,
                                 &chain.chain,
@@ -4993,6 +5029,7 @@ impl Evaluator {
                     );
                     out.extend(materialize_document_invocation_outcome(
                         outcome,
+                        *span,
                         ir_direct_recovery_span(name, *span, raw_body.as_ref()),
                         diagnostics_before,
                         diagnostics,
@@ -5020,6 +5057,7 @@ impl Evaluator {
                     );
                     out.extend(materialize_document_invocation_outcome(
                         outcome,
+                        *span,
                         ir_chain_recovery_span(*span, chain, raw_body.as_ref()),
                         diagnostics_before,
                         diagnostics,
@@ -5079,7 +5117,10 @@ impl Evaluator {
                 ..
             } = inline
             else {
-                pending.extend(self.evaluate_evidenced_inline_owner(inline, diagnostics, context));
+                self.append_match_output(
+                    self.evaluate_evidenced_inline_owner(inline, diagnostics, context),
+                    *paragraph_span, &mut pending, &mut nodes,
+                );
                 continue;
             };
 
@@ -5102,7 +5143,10 @@ impl Evaluator {
                 );
 
             if !native_error_owns_call {
-                pending.extend(self.evaluate_evidenced_inline_owner(inline, diagnostics, context));
+                self.append_match_output(
+                    self.evaluate_evidenced_inline_owner(inline, diagnostics, context),
+                    *paragraph_span, &mut pending, &mut nodes,
+                );
                 continue;
             }
 
@@ -5281,7 +5325,37 @@ impl Evaluator {
                     span: *span,
                 }]
             }
+            IrInline::DirectiveCall { span, .. } | IrInline::ChainedDirectiveCall { span, .. } => {
+                let before = diagnostics.len();
+                let inlines = self.evaluate_inline(inline, diagnostics, context);
+                recoverable_match_failure(context, *span, &diagnostics[before..])
+                    .map_or(inlines, |component| vec![IrInline::InvocationFailure { component }])
+            }
             _ => self.evaluate_inline(inline, diagnostics, context),
+        }
+    }
+
+    fn append_match_output(
+        &self,
+        inlines: Vec<IrInline>,
+        span: SourceSpan,
+        pending: &mut Vec<IrInline>,
+        output: &mut Vec<IrNode>,
+    ) {
+        for inline in inlines {
+            if let IrInline::InvocationFailure { component } = inline {
+                if !pending.is_empty() {
+                    output.push(IrNode::Paragraph {
+                        content: std::mem::take(pending),
+                        span,
+                    });
+                }
+                output.push(IrNode::Component {
+                    component: IrComponent::InvocationFailure(component),
+                });
+            } else {
+                pending.push(inline);
+            }
         }
     }
 
@@ -5326,7 +5400,7 @@ impl Evaluator {
                 );
 
             if !direct_native_error {
-                out.extend(self.evaluate_inline(inline, diagnostics, context));
+                out.extend(self.evaluate_evidenced_inline_owner(inline, diagnostics, context));
                 continue;
             }
 
@@ -6913,6 +6987,33 @@ impl Evaluator {
                 first_origin,
                 implicit_argument.as_ref(),
             );
+        }
+
+        if name == "match" && native_binding_plan.is_some() {
+            let before = diagnostics.len();
+            let outcome = self.evaluate_regex_match(
+                ordered_args,
+                positional_args,
+                named_args,
+                body,
+                lambda_parameters,
+                span,
+                diagnostics,
+                context,
+                native_binding_plan.as_ref(),
+                first_origin,
+                implicit_argument.as_ref(),
+            );
+            if matches!(outcome, CallOutcome::Failed) {
+                if let Some(diagnostic) = diagnostics[before..]
+                    .iter_mut()
+                    .find(|diagnostic| matches!(diagnostic.severity, Severity::Error))
+                {
+                    diagnostic.secondary.push(*span);
+                    diagnostic.hints.push(MATCH_RECOVERY_HINT.to_string());
+                }
+            }
+            return outcome;
         }
 
         if is_var_declaration(name) {
@@ -22575,6 +22676,7 @@ pub(crate) enum NativeDispatchOwner {
     CollectionAccess,
     CollectionTransform,
     FlowJoin,
+    RegexMatch,
     LibraryInspection,
     Logger,
     Environment,
@@ -22672,6 +22774,7 @@ const COLLECTION_ACCESS_NATIVE_NAMES: &[&str] = &[
 const COLLECTION_TRANSFORM_NATIVE_NAMES: &[&str] =
     &["map", "filter", "sorted", "findfirst", "findall"];
 const FLOW_JOIN_NATIVE_NAMES: &[&str] = &["join"];
+const REGEX_MATCH_NATIVE_NAMES: &[&str] = &["match"];
 const LIBRARY_INSPECTION_NATIVE_NAMES: &[&str] =
     &["libexists", "functionexists", "libraries", "libfunctions"];
 const LOGGER_NATIVE_NAMES: &[&str] = &["log", "debug", "error"];
@@ -22850,6 +22953,10 @@ static BESPOKE_NATIVE_OWNERS: &[NativeOwnerInventory] = &[
     NativeOwnerInventory {
         owner: NativeDispatchOwner::FlowJoin,
         names: FLOW_JOIN_NATIVE_NAMES,
+    },
+    NativeOwnerInventory {
+        owner: NativeDispatchOwner::RegexMatch,
+        names: REGEX_MATCH_NATIVE_NAMES,
     },
     NativeOwnerInventory {
         owner: NativeDispatchOwner::LibraryInspection,
@@ -24085,6 +24192,9 @@ fn inline_source_span(inline: &IrInline) -> SourceSpan {
         | IrInline::ExplicitError {
             component: IrExplicitErrorComponent { span, .. },
         }
+        | IrInline::InvocationFailure {
+            component: IrInvocationFailureComponent { span, .. },
+        }
         | IrInline::Code { span, .. }
         | IrInline::Keybinding { span, .. }
         | IrInline::SoftBreak { span }
@@ -24386,6 +24496,7 @@ fn append_opaque_html_inline(inline: &IrInline, output: &mut String) -> Option<(
         | IrInline::Link { .. }
         | IrInline::Image { .. }
         | IrInline::ExplicitError { .. }
+        | IrInline::InvocationFailure { .. }
         | IrInline::Code { .. }
         | IrInline::Keybinding { .. }
         | IrInline::Whitespace { .. }
@@ -24525,6 +24636,14 @@ fn native_binding_parameters(name: &str) -> Option<(Vec<ParameterMetadata<'stati
     const CALLBACK_ALIASES: &[&str] = &["by"];
 
     let signature = match name {
+        "match" => (
+            vec![
+                ParameterMetadata::required("content"),
+                ParameterMetadata::required("pattern"),
+                ParameterMetadata::required("replacement"),
+            ],
+            BodyPolicy::BindFinal,
+        ),
         "numbering" => (
             vec![
                 ParameterMetadata::defaulted("merge"),
@@ -29593,6 +29712,9 @@ fn rebase_dynamic_inlines(inlines: &mut [IrInline], source_span: SourceSpan) {
                 rebase_dynamic_inlines(content, source_span);
             }
             IrInline::ExplicitError { component } => {
+                component.span = source_span;
+            }
+            IrInline::InvocationFailure { component } => {
                 component.span = source_span;
             }
             IrInline::TargetSpecificContent { content } => content.span = source_span,
