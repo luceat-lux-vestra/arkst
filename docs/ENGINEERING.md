@@ -307,14 +307,18 @@ argument.
 
 ## Arkst-specific agent operating boundaries
 
-The generic execution and recovery contract is defined by
-[EG-AI-001](engineering/agent-execution-policy.md) and
-[recovery](engineering/agent-recovery.md). The following scoped requirements
+[Agent instructions](../AGENTS.md) identify the shared execution and recovery reference for owner-governed work. The following scoped requirements
 summarize domain obligations; accepted ADRs and architecture remain the
 authority for ownership. Do not infer new architecture from a summary.
 Confirm checkout and task attachment using `git status --short --branch`
 and `git log -1 --oneline --decorate` where a local checkout exists.
 Do not use sibling/external worktrees without explicit approval.
+
+### Candidate and current-composition evidence
+
+Retain Arkst's exact current-composition proof through [Merge Gate](engineering/MERGE_GATE_POLICY.md) and its component inventory, independently from native loose/strict branch policy. Verify current candidate, native producer and required evidence, applicable compiler/compatibility/security and final-review obligations; changed HEAD invalidates prior HEAD-specific proof, and affected review-relevant content cannot rely on the old final result.
+
+For an unchanged HEAD after base advancement, record PR number, old/new base, exact HEAD, required-check SHA/event/producer provenance and outcome, mergeability, inspected PR/base deltas, material semantic interactions, target rules, revalidation and `REUSE`, `REVALIDATE` or `BLOCKED_UNKNOWN` decision. Reuse only evidence applicable to the actual unchanged input and independently establish current composition as required; an old synthetic merge run is not current composition evidence. Consider compatibility/oracle assumptions, source/test/configuration, dependency/toolchain, generated/classifier inputs, ADR/security and other affected contracts. Distinct paths or a green badge do not establish independence; missing required or unknown material evidence blocks merge. No automatic rebase or reuse, or weakening native/project gates. Retain distinct clean-room, compiler, platform, semantic, security and distribution verification.
 
 ### Architecture guardrails
 
