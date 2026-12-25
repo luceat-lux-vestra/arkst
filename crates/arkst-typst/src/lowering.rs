@@ -2524,7 +2524,10 @@ mod tests {
         let doc = IrDocument {
             nodes: vec![IrNode::Paragraph {
                 content: vec![
-                    IrInline::Text { content: "before ".to_string(), span: empty_span() },
+                    IrInline::Text {
+                        content: "before ".to_string(),
+                        span: empty_span(),
+                    },
                     IrInline::InvocationFailure {
                         component: IrInvocationFailureComponent {
                             message: "Cannot call function match: [invalid]".to_string(),
@@ -2532,15 +2535,24 @@ mod tests {
                             span,
                         },
                     },
-                    IrInline::Text { content: " after".to_string(), span: empty_span() },
+                    IrInline::Text {
+                        content: " after".to_string(),
+                        span: empty_span(),
+                    },
                 ],
                 span: empty_span(),
             }],
             metadata: IrMetadata::default(),
         };
         let (code, map) = super::lower_to_typst(&doc);
-        assert!(code.contains("before #block[Error: Cannot call function match: \\[invalid\\]"), "{code}");
-        assert!(code.contains("#raw(\".match {x} {\\\"(\\\"} {Y}\", block: true)] after"), "{code}");
+        assert!(
+            code.contains("before #block[Error: Cannot call function match: \\[invalid\\]"),
+            "{code}"
+        );
+        assert!(
+            code.contains("#raw(\".match {x} {\\\"(\\\"} {Y}\", block: true)] after"),
+            "{code}"
+        );
         assert_eq!(map.len(), 1, "{map:?}");
         assert_eq!(map[0].original, span);
     }

@@ -873,7 +873,12 @@ fn recoverable_match_failure(
         .iter()
         .filter(|diagnostic| matches!(diagnostic.severity, Severity::Error));
     let diagnostic = errors.next()?;
-    if errors.next().is_some() || !diagnostic.hints.iter().any(|hint| hint == MATCH_RECOVERY_HINT) {
+    if errors.next().is_some()
+        || !diagnostic
+            .hints
+            .iter()
+            .any(|hint| hint == MATCH_RECOVERY_HINT)
+    {
         return None;
     }
     let span = *diagnostic.secondary.last()?;
@@ -986,13 +991,17 @@ fn materialize_document_invocation_outcome(
         CallOutcome::Failed => {
             let diagnostics = diagnostics.get(diagnostics_before..).unwrap_or_default();
             recoverable_match_failure(context, invocation_span, diagnostics)
-                .map(|failure| IrNode::Component { component: IrComponent::InvocationFailure(failure) })
-                .or_else(|| recovery_span.and_then(|span| {
-                    recoverable_invocation_failure_node(context, span, diagnostics)
-                }))
+                .map(|failure| IrNode::Component {
+                    component: IrComponent::InvocationFailure(failure),
+                })
+                .or_else(|| {
+                    recovery_span.and_then(|span| {
+                        recoverable_invocation_failure_node(context, span, diagnostics)
+                    })
+                })
                 .into_iter()
                 .collect()
-        },
+        }
         CallOutcome::NoValue | CallOutcome::Unresolved => Vec::new(),
     }
 }
@@ -5119,7 +5128,9 @@ impl Evaluator {
             else {
                 self.append_match_output(
                     self.evaluate_evidenced_inline_owner(inline, diagnostics, context),
-                    *paragraph_span, &mut pending, &mut nodes,
+                    *paragraph_span,
+                    &mut pending,
+                    &mut nodes,
                 );
                 continue;
             };
@@ -5145,7 +5156,9 @@ impl Evaluator {
             if !native_error_owns_call {
                 self.append_match_output(
                     self.evaluate_evidenced_inline_owner(inline, diagnostics, context),
-                    *paragraph_span, &mut pending, &mut nodes,
+                    *paragraph_span,
+                    &mut pending,
+                    &mut nodes,
                 );
                 continue;
             }
@@ -5329,7 +5342,9 @@ impl Evaluator {
                 let before = diagnostics.len();
                 let inlines = self.evaluate_inline(inline, diagnostics, context);
                 recoverable_match_failure(context, *span, &diagnostics[before..])
-                    .map_or(inlines, |component| vec![IrInline::InvocationFailure { component }])
+                    .map_or(inlines, |component| {
+                        vec![IrInline::InvocationFailure { component }]
+                    })
             }
             _ => self.evaluate_inline(inline, diagnostics, context),
         }
@@ -6657,6 +6672,22 @@ impl Evaluator {
             Err(()) => return CallOutcome::Failed,
         };
 
+        if name == "match"
+            && implicit_argument.is_none()
+            && context.source_mode(span.source_id) != Some(Mode::Markdown)
+        {
+            let before = diagnostics.len();
+            regex_match::diagnose_match_subject_images(
+                positional_args,
+                named_args,
+                native_binding_plan.is_some(),
+                diagnostics,
+            );
+            if diagnostics.len() != before {
+                return CallOutcome::Failed;
+            }
+        }
+
         if is_library_inspection(name) && context.get_function(name).is_none() {
             return (self.evaluate_library_inspection_builtin(
                 name,
@@ -6989,7 +7020,7 @@ impl Evaluator {
             );
         }
 
-        if name == "match" && native_binding_plan.is_some() {
+        if let ("match", Some(binding_plan)) = (name, native_binding_plan.as_ref()) {
             let before = diagnostics.len();
             let outcome = self.evaluate_regex_match(
                 ordered_args,
@@ -7000,7 +7031,7 @@ impl Evaluator {
                 span,
                 diagnostics,
                 context,
-                native_binding_plan.as_ref(),
+                binding_plan,
                 first_origin,
                 implicit_argument.as_ref(),
             );

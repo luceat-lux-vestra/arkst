@@ -410,8 +410,13 @@ fn lower_chained_block_call(
     diagnostics: &mut Vec<Diagnostic>,
     source_mode: Mode,
 ) -> Option<LoweredTopLevelChain> {
-    let (positional_args, named_args, ordered_args) =
-        call_arguments_to_ir(arguments, source_id, diagnostics, source_mode, name == "match")?;
+    let (positional_args, named_args, ordered_args) = call_arguments_to_ir(
+        arguments,
+        source_id,
+        diagnostics,
+        source_mode,
+        name == "match",
+    )?;
     let body = body.map(|blocks| {
         blocks
             .iter()
@@ -449,8 +454,13 @@ fn lower_simple_block_call(
     diagnostics: &mut Vec<Diagnostic>,
     source_mode: Mode,
 ) -> Option<LoweredTopLevelCall> {
-    let (positional_args, named_args, ordered_args) =
-        call_arguments_to_ir(arguments, source_id, diagnostics, source_mode, name == "match")?;
+    let (positional_args, named_args, ordered_args) = call_arguments_to_ir(
+        arguments,
+        source_id,
+        diagnostics,
+        source_mode,
+        name == "match",
+    )?;
     let body = body.map(|blocks| {
         blocks
             .iter()
@@ -736,8 +746,13 @@ fn call_segment_to_ir(
     diagnostics: &mut Vec<Diagnostic>,
     source_mode: Mode,
 ) -> Option<IrCallSegment> {
-    let (positional_args, named_args, ordered_args) =
-        call_arguments_to_ir(&segment.arguments, source_id, diagnostics, source_mode, false)?;
+    let (positional_args, named_args, ordered_args) = call_arguments_to_ir(
+        &segment.arguments,
+        source_id,
+        diagnostics,
+        source_mode,
+        false,
+    )?;
     Some(IrCallSegment {
         name: segment.name.clone(),
         name_span: byte_to_source_span(&segment.name_span, source_id),
@@ -766,7 +781,11 @@ fn call_arguments_to_ir(
             CallArgument::Positional { value, span } => {
                 let index = positional_args.len();
                 let value = lower_inline_transform_subject(
-                    value, source_id, diagnostics, source_mode, match_head && index == 0,
+                    value,
+                    source_id,
+                    diagnostics,
+                    source_mode,
+                    match_head && index == 0,
                 )?;
                 positional_args.push(value);
                 ordered_args.push(IrCallArgument::Positional {
@@ -776,7 +795,10 @@ fn call_arguments_to_ir(
             }
             CallArgument::Named(argument) => {
                 let value = lower_inline_transform_subject(
-                    &argument.value, source_id, diagnostics, source_mode,
+                    &argument.value,
+                    source_id,
+                    diagnostics,
+                    source_mode,
                     match_head && argument.name == "content",
                 )?;
                 let name_span = byte_to_source_span(&argument.name_span, source_id);
@@ -822,7 +844,14 @@ fn inlines_to_ir(
     source_mode: Mode,
     function_body: bool,
 ) -> Vec<IrInline> {
-    inlines_to_ir_with_image_policy(inlines, source_id, diagnostics, source_mode, function_body, false)
+    inlines_to_ir_with_image_policy(
+        inlines,
+        source_id,
+        diagnostics,
+        source_mode,
+        function_body,
+        false,
+    )
 }
 
 /// Native match subjects may carry an existing local image node unchanged.
@@ -1082,23 +1111,42 @@ fn inline_to_ir(
             span: byte_to_source_span(span, source_id),
         }),
         Inline::Emphasis { content, span } => {
-            let children =
-                inlines_to_ir_with_image_policy(content, source_id, diagnostics, source_mode, function_body, preserve_match_images);
+            let children = inlines_to_ir_with_image_policy(
+                content,
+                source_id,
+                diagnostics,
+                source_mode,
+                function_body,
+                preserve_match_images,
+            );
             Some(IrInline::Emphasis {
                 content: children,
                 span: byte_to_source_span(span, source_id),
             })
         }
         Inline::Strong { content, span } => {
-            let children =
-                inlines_to_ir_with_image_policy(content, source_id, diagnostics, source_mode, function_body, preserve_match_images);
+            let children = inlines_to_ir_with_image_policy(
+                content,
+                source_id,
+                diagnostics,
+                source_mode,
+                function_body,
+                preserve_match_images,
+            );
             Some(IrInline::Strong {
                 content: children,
                 span: byte_to_source_span(span, source_id),
             })
         }
         Inline::Strikethrough { content, span } => Some(IrInline::Strikethrough {
-            content: inlines_to_ir_with_image_policy(content, source_id, diagnostics, source_mode, function_body, preserve_match_images),
+            content: inlines_to_ir_with_image_policy(
+                content,
+                source_id,
+                diagnostics,
+                source_mode,
+                function_body,
+                preserve_match_images,
+            ),
             span: byte_to_source_span(span, source_id),
         }),
         Inline::DirectiveCall {
@@ -1111,8 +1159,13 @@ fn inline_to_ir(
             raw_body: _,
             span,
         } => {
-            let (ir_positional, ir_named, ordered_args) =
-                call_arguments_to_ir(arguments, source_id, diagnostics, source_mode, name == "match")?;
+            let (ir_positional, ir_named, ordered_args) = call_arguments_to_ir(
+                arguments,
+                source_id,
+                diagnostics,
+                source_mode,
+                name == "match",
+            )?;
             let ir_body = body
                 .as_ref()
                 .map(|b| inlines_to_ir(b, source_id, diagnostics, source_mode, function_body));
@@ -1158,7 +1211,14 @@ fn inline_to_ir(
             title,
             span,
         } => Some(IrInline::Link {
-            content: inlines_to_ir_with_image_policy(content, source_id, diagnostics, source_mode, function_body, preserve_match_images),
+            content: inlines_to_ir_with_image_policy(
+                content,
+                source_id,
+                diagnostics,
+                source_mode,
+                function_body,
+                preserve_match_images,
+            ),
             destination: destination.clone(),
             title: title.clone(),
             span: byte_to_source_span(span, source_id),
@@ -1169,11 +1229,11 @@ fn inline_to_ir(
             title,
             span,
         } => {
-            if source_mode == Mode::Markdown || preserve_match_images {
+            if source_mode == Mode::Markdown {
                 if let Some(diagnostic) = image_resource_diagnostic(destination, span, source_id) {
                     diagnostics.push(diagnostic);
                 }
-            } else {
+            } else if !preserve_match_images {
                 push_unsupported(diagnostics, "image", span, source_id);
             }
             Some(IrInline::Image {
@@ -1306,8 +1366,13 @@ fn content_value_to_ir(
         span,
     }] = inlines
     {
-        let (ir_positional, ir_named, ordered_args) =
-            call_arguments_to_ir(arguments, source_id, diagnostics, source_mode, name == "match")?;
+        let (ir_positional, ir_named, ordered_args) = call_arguments_to_ir(
+            arguments,
+            source_id,
+            diagnostics,
+            source_mode,
+            name == "match",
+        )?;
         let ir_body = body.as_ref().map(|b| {
             vec![IrNode::Paragraph {
                 content: inlines_to_ir(b, source_id, diagnostics, source_mode, false),
@@ -1350,7 +1415,14 @@ fn content_value_to_ir(
         let end = inlines.last().map(inline_span_end);
         let span = arkst_source::ByteSpan::new(start.unwrap_or(0), end.unwrap_or(0));
         Some(vec![IrNode::Paragraph {
-            content: inlines_to_ir_with_image_policy(inlines, source_id, diagnostics, source_mode, false, preserve_match_images),
+            content: inlines_to_ir_with_image_policy(
+                inlines,
+                source_id,
+                diagnostics,
+                source_mode,
+                false,
+                preserve_match_images,
+            ),
             span: byte_to_source_span(&span, source_id),
         }])
     }
@@ -1375,8 +1447,13 @@ fn inline_lambda_body_to_ir(
             raw_body: _,
             span,
         }] => {
-            let (positional_args, named_args, ordered_args) =
-                call_arguments_to_ir(arguments, source_id, diagnostics, source_mode, name == "match")?;
+            let (positional_args, named_args, ordered_args) = call_arguments_to_ir(
+                arguments,
+                source_id,
+                diagnostics,
+                source_mode,
+                name == "match",
+            )?;
             let body = body.as_ref().map(|inlines| {
                 vec![IrNode::Paragraph {
                     content: inlines_to_ir(inlines, source_id, diagnostics, source_mode, false),
@@ -1442,6 +1519,25 @@ fn push_unsupported(
             "The source semantics were not coerced into a different Markdown node.".to_string(),
         ],
     });
+}
+
+/// The direct match subject is lowered without deciding native ownership.
+/// Restore the normal Quarkdown image policy (or apply the native's local
+/// resource policy) when invocation dispatch has resolved ownership.
+pub(crate) fn diagnose_match_subject_image(
+    destination: &str,
+    span: SourceSpan,
+    native: bool,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let bytes = ByteSpan::new(span.start, span.end);
+    if native {
+        if let Some(diagnostic) = image_resource_diagnostic(destination, &bytes, span.source_id) {
+            diagnostics.push(diagnostic);
+        }
+    } else {
+        push_unsupported(diagnostics, "image", &bytes, span.source_id);
+    }
 }
 
 fn image_resource_diagnostic(

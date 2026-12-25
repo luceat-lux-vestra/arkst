@@ -4089,7 +4089,9 @@ pub enum IrInline {
     /// bounded Markdown inline/container context.
     ExplicitError { component: IrExplicitErrorComponent },
     /// A failed invocation rendered by an inline output owner after rollback.
-    InvocationFailure { component: IrInvocationFailureComponent },
+    InvocationFailure {
+        component: IrInvocationFailureComponent,
+    },
     /// An inline code span (`monospace`).
     ///
     /// The content is opaque literal text and is never evaluated or recursed
