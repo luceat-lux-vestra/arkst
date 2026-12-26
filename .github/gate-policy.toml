@@ -90,7 +90,7 @@ job = "clippy"
 classification = "merge_component"
 contexts = ["clippy"]
 always_present = true
-rationale = "Workspace lint gate for substantive changes; trusted docs-only changes retain the required context without Rust lint work."
+rationale = "Workspace lint and current-Stable compiler gates share one runner and target; both exact commands must succeed for substantive changes. Trusted docs-only changes retain the component context without Rust work."
 
 [[producer]]
 workflow = ".github/workflows/ci.yml"
@@ -133,14 +133,6 @@ classification = "merge_component"
 contexts = ["compatibility"]
 always_present = true
 rationale = "Always-present compatibility context; expensive campaign is controlled by the fail-closed compatibility scope registry."
-
-[[producer]]
-workflow = ".github/workflows/ci.yml"
-job = "msrv"
-classification = "merge_component"
-contexts = ["msrv"]
-always_present = true
-rationale = "Required current-Stable compiler contract for substantive changes; trusted docs-only changes retain the required context without compiling on MSRV."
 
 [[producer]]
 workflow = ".github/workflows/ci.yml"
