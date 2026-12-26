@@ -265,6 +265,16 @@ impl TryFrom<&str> for VirtualPathBuf {
     }
 }
 
+// Implement the standard string-parsing trait while retaining the existing
+// TryFrom conversions. One parser remains responsible for validation.
+impl std::str::FromStr for VirtualPathBuf {
+    type Err = VirtualPathError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse(value)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,6 +285,30 @@ mod tests {
         let root = VirtualPathBuf::root();
         assert!(root.is_root());
         assert_eq!(root.as_str(), "/");
+    }
+
+    #[test]
+    fn test_string_conversion_parity() {
+        for input in [
+            "",
+            "/",
+            "a/b/c",
+            "a//b",
+            "a/./b",
+            "a/b/../c",
+            "/absolute",
+            "../escape",
+            "a/b/",
+            "a\\b",
+            "C:/a",
+            "a:b",
+            "a/\0b",
+        ] {
+            let expected = VirtualPathBuf::parse(input);
+            assert_eq!(input.parse::<VirtualPathBuf>(), expected);
+            assert_eq!(VirtualPathBuf::try_from(input), expected);
+            assert_eq!(VirtualPathBuf::try_from(input.to_owned()), expected);
+        }
     }
 
     #[test]
