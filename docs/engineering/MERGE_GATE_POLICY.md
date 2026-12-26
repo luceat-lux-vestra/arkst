@@ -13,7 +13,7 @@ Live required set:
 Authoritative internal merge components:
 
 - `fmt`
-- `clippy`
+- `clippy` (workspace lint and floating Stable compiler check)
 - `test (ubuntu-26.04-arm)`
 - `test (macos-latest)`
 - `test (windows-latest)`
@@ -21,7 +21,6 @@ Authoritative internal merge components:
 - `license`
 - `wasm`
 - `compatibility`
-- `msrv`
 - `dependency-review`
 - `codeql-runtime` (selective PR-only runtime compatibility probe, not production scan evidence)
 
@@ -56,8 +55,8 @@ fast path because both classifier code and allowlist are loaded from the base
 revision and `.github/**` is outside the allowlist.
 
 Authoritative component jobs remain always present, and the sole required
-`Merge Gate` remains materialized above them. The Rust-heavy components, floating Stable compiler validation (`msrv` job),
-and Dependency Review emit explicit successful fast-path steps instead of
+`Merge Gate` remains materialized above them. The Rust-heavy components
+(including both checks in `clippy`) and Dependency Review emit explicit successful fast-path steps instead of
 running product/toolchain work when the trusted-base result is true.
 `compatibility` keeps its existing independent fail-closed scope decision, so
 compatibility-relevant documentation can still run the full compatibility
