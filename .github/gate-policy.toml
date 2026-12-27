@@ -189,3 +189,35 @@ classification = "advisory"
 contexts = ["label"]
 always_present = false
 rationale = "PR metadata automation is non-authoritative and must never satisfy a merge requirement."
+
+[[producer]]
+workflow = ".github/workflows/osv-scanner.yml"
+job = "scan"
+classification = "advisory"
+contexts = ["scan"]
+always_present = false
+rationale = "Advisory security scan evaluation; not a merge gate."
+
+[[producer]]
+workflow = ".github/workflows/security-scan.yml"
+job = "trivy"
+classification = "advisory"
+contexts = ["trivy"]
+always_present = false
+rationale = "Advisory security scan evaluation; not a merge gate."
+
+[[producer]]
+workflow = ".github/workflows/security-scan.yml"
+job = "trufflehog"
+classification = "advisory"
+contexts = ["trufflehog"]
+always_present = false
+rationale = "Advisory security scan evaluation; not a merge gate."
+
+[[producer]]
+workflow = ".github/workflows/security-scan.yml"
+job = "gitleaks"
+classification = "advisory"
+contexts = ["gitleaks"]
+always_present = false
+rationale = "Advisory security scan evaluation; not a merge gate."
