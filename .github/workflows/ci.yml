@@ -777,7 +777,7 @@ jobs:
           # the existing PR test matrix. Narrow pre-existing LGPL-3.0 license
           # exception to this reviewed Actions artifact; all other licenses and
           # vulnerability checks remain fail-closed.
-          allow-dependencies-licenses: pkg:cargo/az@1.3.0,pkg:cargo/guillotiere@0.7.0,pkg:cargo/unicode-properties@0.1.4,pkg:cargo/wasmi@1.1.0,pkg:cargo/wasmi_collections@1.1.0,pkg:cargo/wasmi_core@1.1.0,pkg:cargo/wasmi_ir@1.1.0,pkg:cargo/ar_archive_writer@0.5.3,pkg:githubactions/Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+          allow-dependencies-licenses: pkg:cargo/az@1.3.0,pkg:cargo/guillotiere@0.7.0,pkg:cargo/unicode-properties@0.1.4,pkg:cargo/wasmi@1.1.0,pkg:cargo/wasmi_collections@1.1.0,pkg:cargo/wasmi_core@1.1.0,pkg:cargo/wasmi_ir@1.1.0,pkg:cargo/ar_archive_writer@0.5.3,pkg:githubactions/Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0,pkg:githubactions/trufflesecurity/trufflehog@3bd2b5887eb0efb8fa18bfd1d296032924e4ffdc,pkg:githubactions/gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e,pkg:githubactions/google/osv-scanner-action@b063649de1d90608953d3544d68935524358a428
 
 
   codeql_runtime:
