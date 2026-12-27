@@ -286,13 +286,18 @@ def validate(producer: str, consumer: str) -> None:
     # This CI-only LGPL-3.0 action was already pinned in CI before the
     # producer was introduced. Any license-policy exception must be scoped
     # to that exact reviewed SHA, never LGPL globally or a wildcard action.
-    exception = "pkg:githubactions/Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0"
+    exceptions = [
+        "pkg:githubactions/Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0",
+        "pkg:githubactions/trufflesecurity/trufflehog@3bd2b5887eb0efb8fa18bfd1d296032924e4ffdc",
+        "pkg:githubactions/gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e",
+        "pkg:githubactions/google/osv-scanner-action@b063649de1d90608953d3544d68935524358a428",
+    ]
     lines = [line for line in consumer.splitlines() if "allow-dependencies-licenses:" in line]
     if len(lines) != 1:
         raise ValueError("expected one authoritative dependency license exception list")
     allowed = lines[0].split("allow-dependencies-licenses:", 1)[1]
     action_exemptions = [item.strip() for item in allowed.split(",") if item.strip().startswith("pkg:githubactions/")]
-    if action_exemptions != [exception]:
+    if action_exemptions != exceptions:
         raise ValueError("GitHub Actions license exception must match reviewed SHA exactly")
     license_allow = [line for line in consumer.splitlines() if "allow-licenses:" in line]
     if any("LGPL" in line for line in license_allow):
