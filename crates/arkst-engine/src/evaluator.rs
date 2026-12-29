@@ -6915,6 +6915,24 @@ impl Evaluator {
             );
         }
 
+        // `match` is native-owned whenever preflight found its signature;
+        // source-defined shadowing was already resolved by preflight.
+        if is_match(name) {
+            return self.evaluate_match(
+                ordered_args,
+                positional_args,
+                named_args,
+                body,
+                lambda_parameters,
+                span,
+                diagnostics,
+                context,
+                native_binding_plan.as_ref(),
+                first_origin,
+                implicit_argument.as_ref(),
+            );
+        }
+
         if is_var_declaration(name) {
             return self.handle_var_declaration(
                 positional_args,
@@ -18271,6 +18289,555 @@ impl Evaluator {
         CallOutcome::Value(IrValue::Content(joined).into())
     }
 
+    /// Evaluates `.match(content, pattern, replacement)` as a text-leaf
+    /// regex replacement over evaluated inline content.
+    ///
+    /// `content` is converted to evaluated inline content, then every
+    /// `Text` leaf is scanned left-to-right for deterministic, non-overlapping
+    /// matches. `Emphasis`/`Strong`/`Strikethrough`/`Link` owners are
+    /// preserved; `Code` and `Image` alt content are opaque. The replacement
+    /// is a block body or a first-class lambda, invoked once per match with
+    /// the matched substring as its sole argument; its returned inline
+    /// content replaces the matched extent. A fresh inline vector is built
+    /// locally and returned only when every match succeeds, so a failing
+    /// replacement discards all earlier partial replacements.
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate_match(
+        &self,
+        ordered_args: Option<&[IrCallArgument]>,
+        positional_args: &[IrValue],
+        named_args: &[IrNamedArg],
+        body: Option<CallBody<'_>>,
+        lambda_parameters: Option<&[IrParameter]>,
+        span: &SourceSpan,
+        diagnostics: &mut Vec<Diagnostic>,
+        context: &mut EvaluationContext<'_>,
+        binding_plan: Option<&BindingPlan>,
+        first_origin: Option<ValueOrigin>,
+        implicit_argument: Option<&RuntimeValue>,
+    ) -> CallOutcome {
+        let Some(binding_plan) = binding_plan else {
+            return CallOutcome::Failed;
+        };
+        let candidates = match self.evaluate_invocation_candidates(
+            ordered_args,
+            positional_args,
+            named_args,
+            span,
+            diagnostics,
+            context,
+            first_origin,
+            implicit_argument,
+        ) {
+            Ok(candidates) => candidates,
+            Err(outcome) => return outcome,
+        };
+        let bound = match binding_plan.bind(&candidates, None, *span) {
+            Ok(bound) => bound,
+            Err(error) => {
+                diagnostics.push(binding_diagnostic_with_code(error, "E3001"));
+                return CallOutcome::Failed;
+            }
+        };
+        let mut slots = bound.slots.into_iter();
+        let Some(BoundSlot::Explicit { value: content, .. }) = slots.next() else {
+            return CallOutcome::Failed;
+        };
+        let Some(BoundSlot::Explicit {
+            value: pattern,
+            span: pattern_span,
+        }) = slots.next()
+        else {
+            return CallOutcome::Failed;
+        };
+        let replacement_slot = slots.next();
+
+        let pattern = match self.match_inlines_to_pattern(
+            &self.materialize_inline_value(
+                Some(pattern.into_legacy_ir_value()),
+                &pattern_span,
+                diagnostics,
+            ),
+            pattern_span,
+            diagnostics,
+        ) {
+            Ok(text) => text,
+            Err(outcome) => return outcome,
+        };
+
+        let pattern = if pattern.is_empty() {
+            // An empty pattern matches nothing and never invokes the
+            // replacement; content passes through unchanged.
+            return self.evaluate_match_unchanged(
+                content.into_legacy_ir_value(),
+                span,
+                diagnostics,
+                context,
+            );
+        } else {
+            pattern
+        };
+
+        let replacement_callable = match body {
+            Some(CallBody::Block(nodes)) => self.make_callable(lambda_parameters, nodes, *span, context),
+            Some(CallBody::Inline(_)) => {
+                diagnostics.push(match_error(
+                    "`.match` requires a block or first-class lambda replacement".to_string(),
+                    *span,
+                ));
+                return CallOutcome::Failed;
+            }
+            None => match replacement_slot {
+                Some(BoundSlot::Explicit { value, span: replacement_span }) => {
+                    match value.into_callable() {
+                        Some(callable) => self.materialize_runtime_callable(callable, context),
+                        None => {
+                            diagnostics.push(match_error(
+                                "`.match` replacement must be a first-class callable".to_string(),
+                                replacement_span,
+                            ));
+                            return CallOutcome::Failed;
+                        }
+                    }
+                }
+                Some(BoundSlot::Defaulted | BoundSlot::Omitted) | None => {
+                    diagnostics.push(match_error(
+                        "`.match` requires a replacement block or lambda".to_string(),
+                        *span,
+                    ));
+                    return CallOutcome::Failed;
+                }
+            },
+        };
+
+        // Resolve the content only after the pattern is known valid, so an
+        // invalid pattern never evaluates unrelated content side effects.
+        let Some(content) = self.evaluate_match_content(
+            content.into_legacy_ir_value(),
+            span,
+            diagnostics,
+            context,
+        ) else {
+            return CallOutcome::Failed;
+        };
+
+        let mut inlines = Vec::new();
+        for inline in &content {
+            match self.transform_match_inline(
+                inline,
+                &pattern,
+                &replacement_callable,
+                span,
+                diagnostics,
+                context,
+            ) {
+                Ok(transformed) => inlines.extend(transformed),
+                Err(outcome) => return outcome,
+            }
+        }
+        CallOutcome::Value(RuntimeValue::content(
+            vec![IrNode::Paragraph {
+                content: inlines,
+                span: *span,
+            }],
+            ValueOrigin::Static,
+        ))
+    }
+
+    /// Returns `content` unchanged (still evaluated to inline content) for
+    /// the empty-pattern case, where no replacement may be invoked.
+    fn evaluate_match_unchanged(
+        &self,
+        content: IrValue,
+        span: &SourceSpan,
+        diagnostics: &mut Vec<Diagnostic>,
+        context: &mut EvaluationContext<'_>,
+    ) -> CallOutcome {
+        let Some(content) = self.evaluate_match_content(content, span, diagnostics, context) else {
+            return CallOutcome::Failed;
+        };
+        CallOutcome::Value(RuntimeValue::content(
+            vec![IrNode::Paragraph {
+                content,
+                span: *span,
+            }],
+            ValueOrigin::Static,
+        ))
+    }
+
+    /// Evaluates the `content` argument to one paragraph's inline content.
+    /// Returns `None` after emitting exactly one match-owned diagnostic.
+    fn evaluate_match_content(
+        &self,
+        content: IrValue,
+        span: &SourceSpan,
+        diagnostics: &mut Vec<Diagnostic>,
+        context: &mut EvaluationContext<'_>,
+    ) -> Option<Vec<IrInline>> {
+        let Some(nodes) = self.evaluate_match_content_nodes(content, span, diagnostics, context)
+        else {
+            return None;
+        };
+        let [IrNode::Paragraph { content, .. }] = nodes.as_slice() else {
+            diagnostics.push(match_error(
+                "`.match` requires content that evaluates to a single paragraph of inline content"
+                    .to_string(),
+                *span,
+            ));
+            return None;
+        };
+        Some(content.clone())
+    }
+
+    fn evaluate_match_content_nodes(
+        &self,
+        content: IrValue,
+        span: &SourceSpan,
+        diagnostics: &mut Vec<Diagnostic>,
+        context: &mut EvaluationContext<'_>,
+    ) -> Option<Vec<IrNode>> {
+        let _ = invocation_origin(&content, context);
+        match self.evaluate_value(&content, diagnostics, context) {
+            CallOutcome::Value(value) => match runtime_value_into_content_nodes(
+                value,
+                *span,
+                diagnostics,
+            ) {
+                Ok(nodes) => Some(nodes),
+                Err(_) => None,
+            },
+            CallOutcome::Unresolved => {
+                match self.preserve_value_expression(&content, diagnostics, context) {
+                    Ok(value) => match self.scalar_or_content(value, span, diagnostics) {
+                        Ok(value) => match value {
+                            IrValue::Content(nodes) => Some(nodes),
+                            _ => None,
+                        },
+                        Err(_) => None,
+                    },
+                    Err(_) => None,
+                }
+            }
+            CallOutcome::NoValue => {
+                diagnostics.push(no_value_required(value_source_span(&content, span)));
+                None
+            }
+            CallOutcome::Failed => None,
+        }
+    }
+
+    /// Transforms one inline. Text leaves are replaced; transparent owners
+    /// recurse with owner fields preserved; opaque content passes through.
+    fn transform_match_inline(
+        &self,
+        inline: &IrInline,
+        pattern: &str,
+        replacement: &RuntimeCallable,
+        call_span: &SourceSpan,
+        diagnostics: &mut Vec<Diagnostic>,
+        context: &mut EvaluationContext<'_>,
+    ) -> Result<Vec<IrInline>, CallOutcome> {
+        match inline {
+            IrInline::Text { content, span: text_span } => {
+                self.transform_match_text(
+                    content,
+                    *text_span,
+                    pattern,
+                    replacement,
+                    *call_span,
+                    diagnostics,
+                    context,
+                )
+            }
+            IrInline::Emphasis { content, span } => Ok(vec![IrInline::Emphasis {
+                content: self.transform_match_inline_list(
+                    content,
+                    pattern,
+                    replacement,
+                    call_span,
+                    diagnostics,
+                    context,
+                )?,
+                span: *span,
+            }]),
+            IrInline::Strong { content, span } => Ok(vec![IrInline::Strong {
+                content: self.transform_match_inline_list(
+                    content,
+                    pattern,
+                    replacement,
+                    call_span,
+                    diagnostics,
+                    context,
+                )?,
+                span: *span,
+            }]),
+            IrInline::Strikethrough { content, span } => Ok(vec![IrInline::Strikethrough {
+                content: self.transform_match_inline_list(
+                    content,
+                    pattern,
+                    replacement,
+                    call_span,
+                    diagnostics,
+                    context,
+                )?,
+                span: *span,
+            }]),
+            IrInline::Link {
+                content,
+                destination,
+                title,
+                span,
+            } => Ok(vec![IrInline::Link {
+                content: self.transform_match_inline_list(
+                    content,
+                    pattern,
+                    replacement,
+                    call_span,
+                    diagnostics,
+                    context,
+                )?,
+                destination: destination.clone(),
+                title: title.clone(),
+                span: *span,
+            }]),
+            _ => Ok(vec![inline.clone()]),
+        }
+    }
+
+    fn transform_match_inline_list(
+        &self,
+        inlines: &[IrInline],
+        pattern: &str,
+        replacement: &RuntimeCallable,
+        call_span: &SourceSpan,
+        diagnostics: &mut Vec<Diagnostic>,
+        context: &mut EvaluationContext<'_>,
+    ) -> Result<Vec<IrInline>, CallOutcome> {
+        let mut output = Vec::new();
+        for inline in inlines {
+            output.extend(self.transform_match_inline(
+                inline,
+                pattern,
+                replacement,
+                call_span,
+                diagnostics,
+                context,
+            )?);
+        }
+        Ok(output)
+    }
+
+    /// Scans one text leaf left-to-right, invoking the replacement for each
+    /// match. Partial replacements are local to this leaf and are discarded
+    /// when any invocation fails.
+    fn transform_match_text(
+        &self,
+        text: &str,
+        text_span: SourceSpan,
+        pattern: &str,
+        replacement: &RuntimeCallable,
+        call_span: SourceSpan,
+        diagnostics: &mut Vec<Diagnostic>,
+        context: &mut EvaluationContext<'_>,
+    ) -> Result<Vec<IrInline>, CallOutcome> {
+        let mut out: Vec<IrInline> = Vec::new();
+        let mut cursor = 0usize;
+        let mut pending_unmatched_start = 0usize;
+        loop {
+            let Some((start, end)) = self.next_match_range(text, cursor, pattern, call_span, diagnostics)?
+            else {
+                break;
+            };
+            if start > pending_unmatched_start {
+                out.push(IrInline::Text {
+                    content: text[pending_unmatched_start..start].to_string(),
+                    span: text_span,
+                });
+            }
+            let matched = &text[start..end];
+            let replaced = self.invoke_match_replacement(
+                replacement,
+                matched,
+                text_span,
+                diagnostics,
+                context,
+            )?;
+            out.extend(replaced);
+            pending_unmatched_start = end;
+            if start == end {
+                // Zero-width match: advance one UTF-8 boundary so the next
+                // candidate position is a distinct position in the text.
+                let Some(next) = text
+                    .char_indices()
+                    .find(|(offset, _)| *offset > end)
+                    .map(|(offset, _)| offset)
+                else {
+                    break;
+                };
+                cursor = next;
+            } else {
+                cursor = end;
+            }
+            if cursor > text.len() {
+                break;
+            }
+        }
+        if pending_unmatched_start < text.len() {
+            out.push(IrInline::Text {
+                content: text[pending_unmatched_start..].to_string(),
+                span: text_span,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Finds the next match at or after `cursor` in `text`.
+    ///
+    /// Lookaround patterns are handled by a bounded whole-pattern
+    /// lookahead: the inner expression is compiled once and tested with an
+    /// anchored `\G` search at each candidate position. Non-lookaround
+    /// patterns use the locked `regex` crate directly. Returns `None` when
+    /// no further match exists; pattern compilation failures are diagnosed
+    /// once per text leaf and returned as `Err(CallOutcome::Failed)`.
+    fn next_match_range(
+        &self,
+        text: &str,
+        cursor: usize,
+        pattern: &str,
+        call_span: SourceSpan,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Result<Option<(usize, usize)>, CallOutcome> {
+        if let Some((inner, positive)) = whole_pattern_lookahead(pattern) {
+            if pattern_contains_lookaround(inner) {
+                diagnostics.push(match_error(
+                    "`.match` supports only a single whole-pattern lookahead; nested lookarounds are unsupported".to_string(),
+                    call_span,
+                ));
+                return Err(CallOutcome::Failed);
+            }
+            let inner_regex = self.compile_match_regex(inner, call_span, diagnostics)?;
+            let mut position = cursor;
+            while position <= text.len() {
+                let matched = inner_regex
+                    .find_at(text, position)
+                    .is_some_and(|matched| matched.start() == position);
+                if positive == matched {
+                    return Ok(Some((position, position)));
+                }
+                let Some(next) = text
+                    .char_indices()
+                    .find(|(offset, _)| *offset > position)
+                    .map(|(offset, _)| offset)
+                else {
+                    break;
+                };
+                position = next;
+            }
+            return Ok(None);
+        }
+        if pattern_contains_lookaround(pattern) {
+            diagnostics.push(match_error(
+                "`.match` supports only a whole-pattern lookahead; lookarounds in other positions are unsupported".to_string(),
+                call_span,
+            ));
+            return Err(CallOutcome::Failed);
+        }
+        let regex = self.compile_match_regex(pattern, call_span, diagnostics)?;
+        Ok(regex.find_at(text, cursor).map(|matched| (matched.start(), matched.end())))
+    }
+
+    fn compile_match_regex(
+        &self,
+        pattern: &str,
+        pattern_span: SourceSpan,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Result<regex::Regex, CallOutcome> {
+        regex::RegexBuilder::new(pattern)
+            .size_limit(1 << 22)
+            .dfa_size_limit(1 << 22)
+            .build()
+            .map_err(|error| {
+                diagnostics.push(match_error(
+                    format!("Invalid `.match` pattern: {error}"),
+                    pattern_span,
+                ));
+                CallOutcome::Failed
+            })
+    }
+
+    /// Joins only plain text inlines into the pattern string; any rich
+    /// inline shape is a match-owned diagnostic rather than a silent
+    /// stringification.
+    fn match_inlines_to_pattern(
+        &self,
+        inlines: &[IrInline],
+        span: SourceSpan,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Result<String, CallOutcome> {
+        let mut pattern = String::new();
+        for inline in inlines {
+            match inline {
+                IrInline::Text { content, .. } => pattern.push_str(content),
+                _ => {
+                    diagnostics.push(match_error(
+                        "`.match` pattern must be plain text".to_string(),
+                        span,
+                    ));
+                    return Err(CallOutcome::Failed);
+                }
+            }
+        }
+        Ok(pattern)
+    }
+
+    /// Invokes the replacement for one matched substring and materializes
+    /// its returned content as inline content. Replacement failures are
+    /// propagated unchanged so the callback's own diagnostic is the sole
+    /// evidence of the failure.
+    fn invoke_match_replacement(
+        &self,
+        replacement: &RuntimeCallable,
+        matched: &str,
+        text_span: SourceSpan,
+        diagnostics: &mut Vec<Diagnostic>,
+        context: &mut EvaluationContext<'_>,
+    ) -> Result<Vec<IrInline>, CallOutcome> {
+        let value = self.invoke_callable(
+            replacement,
+            vec![RuntimeValue::static_string(matched.to_string())],
+            IterationOptions {
+                span: text_span,
+                allow_destructuring: false,
+            },
+            diagnostics,
+            context,
+        );
+        let value = match value {
+            CallOutcome::Value(value) if runtime_value_contains_explicit_error(&value) => {
+                return Err(CallOutcome::Failed);
+            }
+            CallOutcome::Value(value) => value,
+            CallOutcome::NoValue => {
+                diagnostics.push(no_value_required(text_span));
+                return Err(CallOutcome::Failed);
+            }
+            CallOutcome::Failed => return Err(CallOutcome::Failed),
+            CallOutcome::Unresolved => return Err(CallOutcome::Unresolved),
+        };
+        let nodes = match runtime_value_into_content_nodes(value, text_span, diagnostics) {
+            Ok(nodes) => nodes,
+            Err(outcome) => return Err(outcome),
+        };
+        let [IrNode::Paragraph { content, .. }] = nodes.as_slice() else {
+            diagnostics.push(match_error(
+                "`.match` replacement must return a single paragraph of inline content".to_string(),
+                text_span,
+            ));
+            return Err(CallOutcome::Failed);
+        };
+        Ok(content.clone())
+    }
+
     /// Evaluates the bounded callback-based optionality functions from the
     /// v2.5.1 Optionality module. The value is resolved before a callback is
     /// invoked. `.ifpresent` skips its callback for semantic `None`, while
@@ -22575,6 +23142,7 @@ pub(crate) enum NativeDispatchOwner {
     CollectionAccess,
     CollectionTransform,
     FlowJoin,
+    Match,
     LibraryInspection,
     Logger,
     Environment,
@@ -22672,6 +23240,7 @@ const COLLECTION_ACCESS_NATIVE_NAMES: &[&str] = &[
 const COLLECTION_TRANSFORM_NATIVE_NAMES: &[&str] =
     &["map", "filter", "sorted", "findfirst", "findall"];
 const FLOW_JOIN_NATIVE_NAMES: &[&str] = &["join"];
+const MATCH_NATIVE_NAMES: &[&str] = &["match"];
 const LIBRARY_INSPECTION_NATIVE_NAMES: &[&str] =
     &["libexists", "functionexists", "libraries", "libfunctions"];
 const LOGGER_NATIVE_NAMES: &[&str] = &["log", "debug", "error"];
@@ -22850,6 +23419,10 @@ static BESPOKE_NATIVE_OWNERS: &[NativeOwnerInventory] = &[
     NativeOwnerInventory {
         owner: NativeDispatchOwner::FlowJoin,
         names: FLOW_JOIN_NATIVE_NAMES,
+    },
+    NativeOwnerInventory {
+        owner: NativeDispatchOwner::Match,
+        names: MATCH_NATIVE_NAMES,
     },
     NativeOwnerInventory {
         owner: NativeDispatchOwner::LibraryInspection,
@@ -24468,6 +25041,10 @@ fn is_flow_join(name: &str) -> bool {
     has_native_owner(name, NativeDispatchOwner::FlowJoin)
 }
 
+fn is_match(name: &str) -> bool {
+    has_native_owner(name, NativeDispatchOwner::Match)
+}
+
 fn native_binding_parameters(name: &str) -> Option<(Vec<ParameterMetadata<'static>>, BodyPolicy)> {
     if name == "libraries" {
         return Some((Vec::new(), BodyPolicy::Reject));
@@ -24951,6 +25528,14 @@ fn native_binding_parameters(name: &str) -> Option<(Vec<ParameterMetadata<'stati
                 ParameterMetadata::optional("body"),
             ],
             BodyPolicy::BindFinal,
+        ),
+        "match" => (
+            vec![
+                ParameterMetadata::required("content"),
+                ParameterMetadata::required("pattern"),
+                ParameterMetadata::optional("replacement").named(false),
+            ],
+            BodyPolicy::AllowSeparate,
         ),
         "ifpresent" => (
             vec![
@@ -28320,6 +28905,94 @@ fn no_value_required(span: SourceSpan) -> Diagnostic {
 
 fn iteration_error(message: String, span: SourceSpan) -> Diagnostic {
     iteration_error_at(message, span)
+}
+
+/// Diagnostic owned by a failing `.match` call site. Invalid patterns and
+/// unsupported content keep the match-owned E3001 classification; replacement
+/// callback failures are propagated from the callback invocation itself so
+/// their own diagnostic keeps its owner and provenance.
+fn match_error(message: String, span: SourceSpan) -> Diagnostic {
+    Diagnostic {
+        code: "E3001".to_string(),
+        severity: Severity::Error,
+        message,
+        primary: Some(span),
+        secondary: Vec::new(),
+        hints: vec![
+            "`.match` replaces only text leaves inside evaluated inline content; opaque image alt text and code spans are not transformed."
+                .to_string(),
+        ],
+    }
+}
+
+/// Whether `pattern` contains a lookaround atom outside character classes
+/// and escapes. The `regex` crate rejects lookarounds, so `.match` handles
+/// the bounded whole-pattern form itself and diagnoses the rest.
+fn pattern_contains_lookaround(pattern: &str) -> bool {
+    let bytes = pattern.as_bytes();
+    let mut index = 0usize;
+    let mut in_class = false;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => index = index.saturating_add(2).min(bytes.len()),
+            b'[' => {
+                in_class = true;
+                index += 1;
+            }
+            b']' if in_class => {
+                in_class = false;
+                index += 1;
+            }
+            b'(' if !in_class && bytes[index..].starts_with(b"(?=") => return true,
+            b'(' if !in_class && bytes[index..].starts_with(b"(?!") => return true,
+            b'(' if !in_class && bytes[index..].starts_with(b"(?<=") => return true,
+            b'(' if !in_class && bytes[index..].starts_with(b"(?<!") => return true,
+            _ => index += 1,
+        }
+    }
+    false
+}
+
+/// Extracts the inner expression of a pattern that is exactly one
+/// top-level lookahead atom: `(?=inner)` or `(?!inner)` spanning the whole
+/// pattern. Returns the inner expression and whether it is positive. The
+/// inner expression must not itself contain a lookaround; callers reject
+/// that shape instead of approximating it.
+fn whole_pattern_lookahead(pattern: &str) -> Option<(&str, bool)> {
+    let bytes = pattern.as_bytes();
+    if bytes.len() < 4 || !bytes.starts_with(b"(?=") && !bytes.starts_with(b"(?!") {
+        return None;
+    }
+    let positive = bytes[2] == b'=';
+    let mut depth = 1usize;
+    let mut index = 3usize;
+    let mut in_class = false;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => index = index.saturating_add(2).min(bytes.len()),
+            b'[' => {
+                in_class = true;
+                index += 1;
+            }
+            b']' if in_class => {
+                in_class = false;
+                index += 1;
+            }
+            b'(' if !in_class => {
+                depth += 1;
+                index += 1;
+            }
+            b')' if !in_class => {
+                depth -= 1;
+                if depth == 0 {
+                    return (index == bytes.len() - 1).then_some((&pattern[3..index], positive));
+                }
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    None
 }
 
 fn iteration_error_at(message: String, span: SourceSpan) -> Diagnostic {
@@ -32412,6 +33085,264 @@ mod tests {
             panic!("expected one text fragment, got {content:?}");
         };
         assert_eq!(content, expected);
+    }
+
+    /// Builds a top-level `.match` call with a block replacement body.
+    fn match_call(
+        content: IrValue,
+        pattern: &str,
+        parameters: Option<Vec<IrParameter>>,
+        body: Vec<IrNode>,
+    ) -> IrNode {
+        IrNode::FunctionCall {
+            name: "match".to_string(),
+            positional_args: vec![content, IrValue::String(pattern.to_string())],
+            named_args: Vec::new(),
+            ordered_args: None,
+            lambda_parameters: parameters,
+            body: Some(body),
+            raw_body: None,
+            span: span(0, 30),
+        }
+    }
+
+    fn match_text_inline(content: &str) -> IrInline {
+        IrInline::Text {
+            content: content.to_string(),
+            span: span(0, content.len()),
+        }
+    }
+
+    fn concat_text_inlines(inlines: &[IrInline]) -> String {
+        let mut text = String::new();
+        for inline in inlines {
+            if let IrInline::Text { content, .. } = inline {
+                text.push_str(content);
+            }
+        }
+        text
+    }
+
+    #[test]
+    fn match_replaces_every_text_match_in_order() {
+        let nodes = evaluate(vec![match_call(
+            IrValue::Content(vec![text_paragraph("foo bar foo")]),
+            "foo",
+            Some(vec![lambda_parameter("m", 0)]),
+            vec![var_ref("m")],
+        )]);
+        assert_eq!(nodes.len(), 1);
+        let IrNode::Paragraph { content, .. } = &nodes[0] else {
+            panic!("expected paragraph, got {:?}", nodes[0]);
+        };
+        assert_eq!(concat_text_inlines(content), "foo bar foo");
+    }
+
+    #[test]
+    fn match_implicit_replacement_receives_matched_substring() {
+        let nodes = evaluate(vec![match_call(
+            IrValue::Content(vec![text_paragraph("abc")]),
+            "b",
+            None,
+            vec![var_ref("1")],
+        )]);
+        assert_eq!(nodes.len(), 1);
+        let IrNode::Paragraph { content, .. } = &nodes[0] else {
+            panic!("expected paragraph, got {:?}", nodes[0]);
+        };
+        assert_eq!(concat_text_inlines(content), "abc");
+    }
+
+    #[test]
+    fn match_preserves_strong_owner_and_replaces_inner_text() {
+        let nodes = evaluate(vec![match_call(
+            IrValue::Content(vec![IrNode::Paragraph {
+                content: vec![IrInline::Strong {
+                    content: vec![match_text_inline("a b")],
+                    span: span(0, 3),
+                }],
+                span: span(0, 3),
+            }]),
+            "b",
+            Some(vec![lambda_parameter("m", 0)]),
+            vec![var_ref("m")],
+        )]);
+        let IrNode::Paragraph { content, .. } = &nodes[0] else {
+            panic!("expected paragraph, got {:?}", nodes[0]);
+        };
+        let [IrInline::Strong { content, .. }] = content.as_slice() else {
+            panic!("expected strong owner, got {content:?}");
+        };
+        assert_eq!(concat_text_inlines(content), "a b");
+    }
+
+    #[test]
+    fn match_keeps_code_span_opaque() {
+        let nodes = evaluate(vec![match_call(
+            IrValue::Content(vec![IrNode::Paragraph {
+                content: vec![IrInline::Code {
+                    content: "b".to_string(),
+                    span: span(0, 1),
+                }],
+                span: span(0, 1),
+            }]),
+            "b",
+            Some(vec![lambda_parameter("m", 0)]),
+            vec![var_ref("m")],
+        )]);
+        let IrNode::Paragraph { content, .. } = &nodes[0] else {
+            panic!("expected paragraph, got {:?}", nodes[0]);
+        };
+        let [IrInline::Code { content: code, .. }] = content.as_slice() else {
+            panic!("expected opaque code span, got {content:?}");
+        };
+        assert_eq!(code, "b");
+    }
+
+    #[test]
+    fn match_empty_pattern_leaves_content_unchanged() {
+        let (nodes, diagnostics) = evaluate_with_diagnostics(vec![match_call(
+            IrValue::Content(vec![text_paragraph("hello")]),
+            "",
+            Some(vec![lambda_parameter("m", 0)]),
+            vec![var_ref("m")],
+        )]);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_paragraph_text(&nodes, "hello");
+    }
+
+    #[test]
+    fn match_lookahead_inserts_before_both_a_positions_in_aba() {
+        let nodes = evaluate(vec![match_call(
+            IrValue::Content(vec![text_paragraph("aba")]),
+            "(?=a)",
+            Some(vec![lambda_parameter("m", 0)]),
+            vec![text_paragraph("-")],
+        )]);
+        let IrNode::Paragraph { content, .. } = &nodes[0] else {
+            panic!("expected paragraph, got {:?}", nodes[0]);
+        };
+        assert_eq!(concat_text_inlines(content), "-ab-a");
+    }
+
+    #[test]
+    fn match_invalid_pattern_reports_match_diagnostic_and_preserves_surroundings() {
+        let (nodes, diagnostics) = evaluate_with_diagnostics(vec![
+            text_paragraph("before"),
+            match_call(
+                IrValue::Content(vec![text_paragraph("hello")]),
+                "(",
+                Some(vec![lambda_parameter("m", 0)]),
+                vec![var_ref("m")],
+            ),
+            text_paragraph("after"),
+        ]);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].code, "E3001");
+        assert_eq!(diagnostics[0].primary, Some(span(0, 30)));
+        assert!(diagnostics[0].message.contains("Invalid `.match` pattern"));
+        assert_eq!(nodes.len(), 2);
+        assert_paragraph_text(&nodes[0..1], "before");
+        assert_paragraph_text(&nodes[1..], "after");
+    }
+
+    #[test]
+    fn match_replacement_failure_is_atomic_and_preserves_surroundings() {
+        // The replacement body calls a builtin that fails on a string, so
+        // the first match fails and the whole call must produce exactly one
+        // diagnostic and no partial output.
+        let (nodes, diagnostics) = evaluate_with_diagnostics(vec![
+            text_paragraph("before"),
+            match_call(
+                IrValue::Content(vec![text_paragraph("a b")]),
+                "a",
+                Some(vec![lambda_parameter("m", 0)]),
+                vec![IrNode::FunctionCall {
+                    name: "sum".to_string(),
+                    positional_args: vec![IrValue::String("not-a-number".to_string())],
+                    named_args: Vec::new(),
+                    ordered_args: None,
+                    lambda_parameters: None,
+                    body: None,
+                    raw_body: None,
+                    span: span(0, 1),
+                }],
+            ),
+            text_paragraph("after"),
+        ]);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].code, "E3001");
+        assert_eq!(nodes.len(), 2);
+        assert_paragraph_text(&nodes[0..1], "before");
+        assert_paragraph_text(&nodes[1..], "after");
+    }
+
+    #[test]
+    fn match_unsupported_content_shape_is_diagnosed() {
+        // A collection materializes to two paragraphs, which is not a
+        // single paragraph of inline content for `.match`.
+        let (nodes, diagnostics) = evaluate_with_diagnostics(vec![match_call(
+            IrValue::Collection(vec![
+                IrValue::Content(vec![text_paragraph("one")]),
+                IrValue::Content(vec![text_paragraph("two")]),
+            ]),
+            "a",
+            Some(vec![lambda_parameter("m", 0)]),
+            vec![var_ref("m")],
+        )]);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].code, "E3001");
+        assert!(nodes.is_empty(), "{nodes:?}");
+    }
+
+    #[test]
+    fn match_replacement_materializes_rich_inline_content() {
+        let nodes = evaluate(vec![match_call(
+            IrValue::Content(vec![text_paragraph("ab")]),
+            "a",
+            Some(vec![lambda_parameter("m", 0)]),
+            vec![IrNode::Paragraph {
+                content: vec![IrInline::Emphasis {
+                    content: vec![inline_var_ref("m")],
+                    span: span(0, 1),
+                }],
+                span: span(0, 1),
+            }],
+        )]);
+        let IrNode::Paragraph { content, .. } = &nodes[0] else {
+            panic!("expected paragraph, got {:?}", nodes[0]);
+        };
+        let [IrInline::Emphasis { content, .. }, IrInline::Text { content: rest, .. }] =
+            content.as_slice()
+        else {
+            panic!("expected emphasis replacement then trailing text, got {content:?}");
+        };
+        assert_eq!(concat_text_inlines(content), "a");
+        assert_eq!(rest, "b");
+    }
+
+    #[test]
+    fn match_accepts_named_content_and_pattern() {
+        let nodes = evaluate(vec![IrNode::FunctionCall {
+            name: "match".to_string(),
+            positional_args: Vec::new(),
+            named_args: vec![
+                named_arg(
+                    "content",
+                    IrValue::Content(vec![text_paragraph("xy")]),
+                ),
+                named_arg("pattern", IrValue::String("x".to_string())),
+            ],
+            ordered_args: None,
+            lambda_parameters: Some(vec![lambda_parameter("m", 0)]),
+            body: Some(vec![var_ref("m")]),
+            raw_body: None,
+            span: span(0, 30),
+        }]);
+        let IrNode::Paragraph { content, .. } = &nodes[0] else {
+            panic!("expected paragraph, got {:?}", nodes[0]);
+        };
+        assert_eq!(concat_text_inlines(content), "xy");
     }
 
     #[test]
