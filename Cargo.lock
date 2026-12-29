@@ -153,6 +153,7 @@ dependencies = [
  "arkst-quarkdown",
  "arkst-source",
  "csv",
+ "fancy-regex",
  "insta",
  "libm",
  "regex",
